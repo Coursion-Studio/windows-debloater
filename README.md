@@ -12,7 +12,7 @@
 
 <p align="center">
   <b>A clean start for Windows 11.</b><br>
-  Remove the apps nobody asked for and switch off ads and suggestions, with one button.<br>
+  Remove the apps nobody asked for, switch off ads and suggestions, and rein in what Windows sends to Microsoft, with one button.<br>
   You confirm before anything changes, and <b>Revert</b> puts it back.
 </p>
 
@@ -71,11 +71,15 @@ What Windows 11 does as it comes, and what is left after one press of **Debloat*
 | **Settings app** | Suggested content between the settings. | None. |
 | **Tips and nags** | Tips, welcome screens after updates, "finish setting up your device". | Off. |
 | **Advertising** | An advertising ID apps can read, and ads tailored from diagnostic data. | Both off. |
+| **Diagnostic data** | Optional diagnostic data if it was left on during setup, and feedback questions. | Only the data Windows requires, the lowest level Home and Pro allow. No questions. |
+| **Typing and speech** | Samples of what you type and write go to Microsoft, and a personal dictionary is built from them. | They stay on the PC. |
+| **Activity and search** | A history of the apps and files you use and of what you search for, and searches that reach into your Microsoft account. | Not recorded. |
+| **Edge and your browsing** | Diagnostic data from Edge, your browsing used for ads and news, feedback prompts. | Off. |
 
-That is the recommended selection: 40 changes, ticked the first time the tool opens. Another 23 are there if you want them and are never applied unless you tick them.
+That is the recommended selection: 52 changes, ticked the first time the tool opens. Another 37 are there if you want them and are never applied unless you tick them.
 
 <details>
-<summary><b>The 23 optional changes</b></summary>
+<summary><b>The 37 optional changes</b></summary>
 
 | Optional | What ticking it does |
 |---|---|
@@ -83,7 +87,12 @@ That is the recommended selection: 40 changes, ticked the first time the tool op
 | Xbox and gaming | Removes the Xbox app, Xbox Game Bar and the Xbox sign-in helpers, and stops the pop-ups that follow when Game Bar is gone. |
 | Lock screen and desktop pictures | Replaces Windows Spotlight and the desktop picture with the standard Windows pictures. |
 | OneDrive | Downloads files that exist only online, moves Desktop, Documents and Pictures back to their normal folders and removes OneDrive. |
+| Privacy: more settings | Turns off Recall snapshots, error reports, location and Find my device. Each has a catch, and the tool says what it is. |
+| Privacy: stop the senders | Stops the telemetry service and disables the scheduled tasks that collect data about your apps, devices and crashes. A big Windows update can switch them back on; the tool then lists them again, marked **Back on**. |
+| Privacy: block in the firewall | Adds outbound block rules to Windows' own firewall for the telemetry service and for error reporting, so they cannot reach the internet even when something starts them again. |
 </details>
+
+The Privacy area does not promise silence. Windows 11 Home and Pro have no supported way to send no diagnostic data at all, and Windows Update, the Store, Defender and sign-in keep talking to Microsoft, as they must. The tool never blocks by address list or hosts file: Microsoft uses the same addresses for telemetry and for updates, and Defender treats a hosts file that blocks them as a threat.
 
 No promises about speed, memory or disk space: none of that has been measured. What changes is what you see, what asks for your attention, and what starts without being asked.
 
@@ -94,8 +103,9 @@ No promises about speed, memory or disk space: none of that has been measured. W
 | 🧹 **One button** | **Debloat** applies everything that is ticked, in every area, after one confirmation. The recommended changes are ticked the first time; after that it opens with what you left ticked. |
 | ✅ **You confirm first** | A short summary says what will happen. Nothing changes until you press **Debloat now**. |
 | 📋 **Saved selections** | Save what you ticked under a name, switch between selections on the overview, and take one to another PC as a small file. |
-| ↩️ **Revert** | Undo a whole run: settings go back to the values they had, the apps it removed come back, and OneDrive is installed again. |
-| 🔍 **Nothing hidden** | Every item has a **What this changes** line with the exact app package or registry value. The complete list is in [docs/changes.md](docs/changes.md), and the code is all here. |
+| ↩️ **Revert** | Undo a whole run: settings go back to the values they had, services and scheduled tasks are switched back on, firewall rules are removed, the apps it removed come back, and OneDrive is installed again. |
+| 🕵️ **Privacy in three levels** | Settings first, then the service and the tasks that send, then Windows' own firewall. The two deeper levels are never ticked for you. A row that holds several changes opens, and each one has a tick of its own. |
+| 🔍 **Nothing hidden** | Every item says what it changes: the exact app package, registry value, service, scheduled task or firewall rule. The complete list is in [docs/changes.md](docs/changes.md), and the code is all here. |
 | 📦 **Only what is there** | It looks at your PC first and lists only the apps and settings it actually finds. |
 | 🛡️ **Careful with OneDrive** | Online-only files are downloaded first, your folders are copied back, and nothing is deleted. Work and school accounts are left alone. |
 | 🔄 **Automatic updates** | Checks once a day, shows what's new, and installs with one click. Every update is signed by Coursion Studio. |
@@ -105,7 +115,7 @@ No promises about speed, memory or disk space: none of that has been measured. W
 ## 📸 Screenshots
 
 <p align="center">
-  <img src="docs/img/home.png" width="100%" alt="The overview: five areas, how much is ticked, and the Debloat button">
+  <img src="docs/img/home.png" width="100%" alt="The overview: six areas, how much is ticked, and the Debloat button">
 </p>
 
 A row opens its area, where you choose exactly what is ticked. Before anything happens, the summary asks you to confirm.
@@ -113,6 +123,12 @@ A row opens its area, where you choose exactly what is ticked. Before anything h
 <p align="center">
   <img src="docs/img/apps.png" width="49%" alt="An area page: the preinstalled apps found on this PC">
   <img src="docs/img/confirm.png" width="49%" alt="The summary to confirm before anything changes">
+</p>
+
+On the Privacy page a row can hold several changes. Its tick stands for all of them; open it to tick them one by one.
+
+<p align="center">
+  <img src="docs/img/privacy.png" width="100%" alt="The Privacy page: a row opened to its two changes, one of them unticked">
 </p>
 
 The **Selection** box on the overview names what is ticked and lists every selection: the recommended changes, everything, and the ones you saved. A selection saved on another PC is shown before it is used, with what fits this one.
@@ -151,7 +167,17 @@ Revert says what comes back before it starts, and a newer version announces itse
 <details>
 <summary><b>Can I undo it?</b></summary>
 
-Yes. Press **Revert** on the overview after a run, or open **History** and press **Revert** on any earlier run. Settings always go back to the values they had. Apps come back from the copy Windows itself keeps; if Windows no longer has one, History has a link to that app in the Microsoft Store. OneDrive is installed again, but your folders are not moved back into it: that is yours to choose in OneDrive after signing in.
+Yes. Press **Revert** on the overview after a run, or open **History** and press **Revert** on any earlier run. Settings always go back to the values they had. A service starts the way it did before, a scheduled task is enabled again, and a firewall rule the tool added is removed. Apps come back from the copy Windows itself keeps; if Windows no longer has one, History has a link to that app in the Microsoft Store. OneDrive is installed again, but your folders are not moved back into it: that is yours to choose in OneDrive after signing in.
+
+One thing does not come back: when you turn off Recall, Windows deletes the snapshots it had saved. The tool says so before you confirm.
+</details>
+
+<details>
+<summary><b>Does it stop all telemetry?</b></summary>
+
+No, and it does not claim to. Ticked as recommended, it sets diagnostic data to the required level, which is the lowest that Windows 11 Home and Pro offer, and switches off the other things Windows collects about how you use the PC. If you want more, stop the telemetry service and block it in the firewall: both are on the Privacy page, unticked. Even then Windows Update, the Store, Defender and sign-in talk to Microsoft, and the tool leaves them alone.
+
+On a PC in the Windows Insider Program the diagnostic data change is not ticked for you: preview builds stop arriving without the optional data.
 </details>
 
 <details>
@@ -169,19 +195,19 @@ Installing never needs it. A run asks once, and only if you ticked a machine-wid
 <details>
 <summary><b>Settings now says "Some of these settings are managed by your organisation".</b></summary>
 
-A few changes are set the way a company would set them, as a policy, because that is the only switch Windows offers: blocking Widgets, web results in Start search, and the Edge settings. Windows shows that line wherever a policy is in place. **Revert** removes them again.
+A few changes are set the way a company would set them, as a policy, because that is the only switch Windows offers: blocking Widgets, web results in Start search, the Edge settings, activity history, Recall, location and Find my device. Windows shows that line wherever a policy is in place, and Edge says it is managed. **Revert** removes them again.
 </details>
 
 <details>
 <summary><b>Does it remove Edge, Defender or the Microsoft Store?</b></summary>
 
-No. Edge stays installed because parts of Windows need it; the tool only stops it starting and running by itself. It does not touch Microsoft Defender, Windows Update or the Store.
+No. Edge stays installed because parts of Windows need it; the tool only stops it starting and running by itself. It does not touch Microsoft Defender Antivirus, Windows Update or the Store. The only thing it ever adds to Windows' firewall is the block rules of the Privacy page, and only if you tick them.
 </details>
 
 <details>
 <summary><b>Will a Windows update bring things back?</b></summary>
 
-It can. A big Windows update sometimes reinstalls an app or resets a setting. Open Windows Debloater again: it lists only what is there now, so one more press of **Debloat** deals with it.
+It can. A big Windows update sometimes reinstalls an app, resets a setting, or switches a service or a scheduled task back on. Open Windows Debloater again: it lists only what is there now, and a setting it had switched off that is on again is marked **Back on**. One more press of **Debloat** deals with it.
 </details>
 
 <details>
@@ -205,7 +231,7 @@ The program is in `%LocalAppData%\Programs\WindowsDebloater`. Its history, with 
 <details>
 <summary><b>Has it been tested?</b></summary>
 
-It was built and checked on Windows 11 Pro 25H2. The test suite runs the whole window in a dry run and installs, updates and uninstalls the program in a scratch folder. Two things have not been proven on a real PC yet: Revert bringing apps and OneDrive back, which is new, and the tool as a whole on other editions of Windows 11. Windows Sandbox or a virtual machine is the safe place to try it first.
+It is built and checked on Windows 11 Pro. The test suite runs the whole window in a dry run and installs, updates and uninstalls the program in a scratch folder. A second test applies everything for real inside Windows Sandbox and reverts it: on Windows 11 24H2 every setting, the telemetry service, the scheduled tasks and the firewall rules were changed and then put back exactly as they were. Two things have not been proven on a real PC yet: Revert bringing apps and OneDrive back, and the tool as a whole on Windows 11 Home, where some of the privacy settings are policies that Microsoft documents for Pro and up. Windows Sandbox or a virtual machine is the safe place to try it first.
 </details>
 
 ## 🛠️ Build from source

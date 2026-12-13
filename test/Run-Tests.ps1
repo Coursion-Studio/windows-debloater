@@ -83,6 +83,7 @@ $catalog = @(Get-DebloaterCatalog)
 $pages = @{
     apps     = @('remove', 'optional', 'gaming')
     ads      = @('promoted', 'start', 'tips', 'privacy')
+    privacy  = @('settings', 'senders', 'firewall')
     edge     = @('edge', 'widgets')
     look     = @('lock', 'desktop')
     onedrive = @('onedrive')
@@ -100,17 +101,47 @@ Check 'every catalog item is well formed' {
     foreach ($item in $catalog) {
         Assert ($pages.ContainsKey($item.Page)) "$($item.Id): unknown page '$($item.Page)'"
         Assert ($pages[$item.Page] -contains $item.Group) "$($item.Id): unknown group '$($item.Group)'"
-        $work = @($item.Packages).Count + @($item.Registry).Count + @($item.Actions).Count
+        $work = @($item.Packages).Count + @($item.Registry).Count + @($item.Actions).Count +
+            @($item.Services).Count + @($item.Tasks).Count + @($item.Firewall).Count
         Assert ($work -gt 0) "$($item.Id): nothing to do"
         if ($item.Kind -eq 'app') { Assert ([bool]$item.Title) "$($item.Id): no title" }
         foreach ($entry in @($item.Registry)) {
             Assert ($entry.Path -match '^(HKCU|HKLM)\\') "$($item.Id): bad registry path $($entry.Path)"
             Assert ([bool]$entry.Name) "$($item.Id): registry entry without a name"
             Assert ($null -ne $entry.Value) "$($item.Id): registry entry without a value"
+            Assert ($entry.Type -in 'DWord', 'String') "$($item.Id): registry entry of an unknown type"
+            if ($entry.Type -eq 'DWord') { Assert ("$($entry.Value)" -match '^\d+$') "$($item.Id): $($entry.Name) is a number in the registry, but its value is not" }
         }
         foreach ($action in @($item.Actions)) {
             Assert ($knownActions -contains $action) "$($item.Id): unknown action $action"
         }
+        foreach ($name in @($item.Services)) { Assert ($name -match '^[A-Za-z0-9_.-]+$') "$($item.Id): bad service name $name" }
+        # A task is named with the folders it sits in, and only ones that ship with Windows.
+        foreach ($path in @($item.Tasks)) { Assert ($path -like '\Microsoft\Windows\*\*') "$($item.Id): bad task path $path" }
+        foreach ($rule in @($item.Firewall)) {
+            Assert ($rule.Name -like 'Windows Debloater: *') "$($item.Id): a firewall rule must carry the tool's name"
+            Assert ($rule.Program -match '^%SystemRoot%\\(System32|SysWOW64)\\[^\\]+\.exe$') "$($item.Id): a firewall rule must name a program in System32 or SysWOW64"
+        }
+    }
+}
+
+# A firewall rule is found again by its name, and Revert removes it by its name.
+Check 'no two firewall rules share a name' {
+    $names = @($catalog | ForEach-Object { @($_.Firewall) } | ForEach-Object { $_.Name })
+    Assert (@($names | Sort-Object -Unique).Count -eq $names.Count) 'two firewall rules have the same name'
+}
+
+# Changes that share a row are shown together and ticked together, so they have to
+# stand in the same place and be recommended alike.
+Check 'the changes of a row belong together' {
+    foreach ($row in @($catalog | Where-Object { $_.Row } | Group-Object Row)) {
+        $first = $row.Group[0]
+        foreach ($item in $row.Group) {
+            Assert ($item.Page -eq $first.Page -and $item.Group -eq $first.Group) "$($item.Id): not in the same group as the rest of row $($row.Name)"
+            Assert ($item.Recommended -eq $first.Recommended) "$($item.Id): the changes of row $($row.Name) are not recommended alike"
+        }
+        Assert ($row.Count -gt 1) "row $($row.Name) holds a single change: it needs no row"
+        Assert (@($catalog | Where-Object { $_.Id -eq $row.Name }).Count -eq 0) "row $($row.Name) has the id of a change"
     }
 }
 
@@ -120,6 +151,11 @@ Check 'machine-wide entries are marked as needing administrator' {
             if ($entry.Path -like 'HKLM\*' -or $entry.Path -like 'HKCU\Software\Policies\*') {
                 Assert ([bool]$entry.Admin) "$($item.Id): $($entry.Name) should need administrator"
             }
+        }
+        # Services, scheduled tasks and firewall rules are the elevated worker's.
+        if ((@($item.Services).Count + @($item.Tasks).Count + @($item.Firewall).Count) -gt 0) {
+            Assert (Test-DebloaterItemNeedsAdmin $item) "$($item.Id) should need administrator"
+            Assert (Test-DebloaterItemHasScope $item 'Admin') "$($item.Id) has nothing for the elevated worker"
         }
     }
 }
@@ -160,7 +196,7 @@ Check 'texts shown with a number have a wording for one and for many' {
     $source = Get-Content -LiteralPath (Join-Path $src 'Debloater.UI.ps1') -Raw
     $keys = @([regex]::Matches($source, "TN '([a-z.]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     # The rows of a finished overview build their key from the page.
-    $keys += 'card.fin.apps', 'card.fin.ads', 'card.fin.edge', 'card.fin.look'
+    $keys += 'card.fin.apps', 'card.fin.ads', 'card.fin.privacy', 'card.fin.edge', 'card.fin.look'
     Assert ($keys.Count -gt 8) 'the numbered texts were not found in the window code'
     foreach ($key in $keys) {
         Assert ($english.ContainsKey($key)) ('missing ' + $key)
@@ -176,13 +212,39 @@ Check 'every item, page and group has its texts' {
         Assert ($english.ContainsKey("page.$page.intro")) "missing page.$page.intro"
         foreach ($group in $pages[$page]) { Assert ($english.ContainsKey("group.$page.$group")) "missing group.$page.$group" }
     }
+    foreach ($page in $pages.Keys) {
+        # What stands on the overview, in the question before a run, and over its lane.
+        if ($page -ne 'onedrive') {
+            Assert ($english.ContainsKey("card.fin.$page")) "missing card.fin.$page"
+            Assert ($english.ContainsKey("confirm.row.$page")) "missing confirm.row.$page"
+        }
+        Assert ($english.ContainsKey("progress.area.$page")) "missing progress.area.$page"
+    }
     foreach ($item in $catalog) {
         if ($item.Kind -eq 'app') {
             if ($item.NoteKey) { Assert ($english.ContainsKey($item.NoteKey)) "missing $($item.NoteKey)" }
         } else {
             Assert ($english.ContainsKey("item.$($item.Id).title")) "missing item.$($item.Id).title"
-            Assert ($english.ContainsKey("item.$($item.Id).desc")) "missing item.$($item.Id).desc"
+            # A change inside a row has a title only: the row carries the description.
+            # On the Privacy page a title that says it all may stand alone; everywhere
+            # else a change explains itself.
+            if ($item.Row) {
+                Assert ($english.ContainsKey("row.$($item.Row).title")) "missing row.$($item.Row).title"
+                Assert (-not $english.ContainsKey("item.$($item.Id).desc")) "item.$($item.Id).desc is never shown"
+            } elseif ($item.Page -ne 'privacy') {
+                Assert ($english.ContainsKey("item.$($item.Id).desc")) "missing item.$($item.Id).desc"
+            }
         }
+    }
+    # No text is left behind for a row or an item that is gone.
+    $rowIds = @($catalog | Where-Object { $_.Row } | ForEach-Object { $_.Row } | Sort-Object -Unique)
+    foreach ($key in @($english.Keys | Where-Object { $_ -like 'row.*.title' -or $_ -like 'row.*.desc' })) {
+        $rowId = $key -replace '^row\.', '' -replace '\.(title|desc)$', ''
+        Assert ($rowIds -contains $rowId) "$key belongs to no row"
+    }
+    foreach ($key in @($english.Keys | Where-Object { $_ -like 'item.*.title' })) {
+        $itemId = $key -replace '^item\.', '' -replace '\.title$', ''
+        Assert (@($catalog | Where-Object { $_.Id -eq $itemId }).Count -eq 1) "$key belongs to no item"
     }
 }
 
@@ -268,6 +330,162 @@ Check 'undo survives a round trip through the journal file and restores everythi
 }
 
 if (Test-Path $scratchKey) { Remove-Item -Path $scratchKey -Recurse -Force }
+
+# ---------------------------------------------------------------- Services, tasks and firewall rules
+#
+# A test must not stop a service, disable a task or add a firewall rule, so for these
+# checks the engine is handed a pretended PC: a table of what is "there", and stand-ins
+# that change nothing but the table.
+
+function New-PretendedPc {
+    $script:Pc = @{
+        Services = @{
+            Sender = @{ Start = 'Auto'; Running = $true }
+            Idle   = @{ Start = 'Manual'; Running = $false }
+            Later  = @{ Start = 'DelayedAuto'; Running = $true }
+        }
+        Tasks    = @{ '\Microsoft\Windows\Test\Collector' = $true; '\Microsoft\Windows\Test\Off' = $false }
+        Rules    = @{}
+        Files    = @{ '%SystemRoot%\System32\sender.exe' = $true }
+        # Services that refuse to stop while Windows is running.
+        Stubborn = @{}
+    }
+    Set-DebloaterSystem @{
+        GetService      = { param($Name) $s = $script:Pc.Services[$Name]; if (-not $s) { return $null }; return [pscustomobject]@{ Start = $s.Start; Running = $s.Running } }
+        SetServiceStart = { param($Name, $Start) $script:Pc.Services[$Name].Start = $Start }
+        StopService     = { param($Name) if ($script:Pc.Stubborn[$Name]) { throw 'it will not stop' }; $script:Pc.Services[$Name].Running = $false }
+        StartService    = { param($Name) $script:Pc.Services[$Name].Running = $true }
+        GetTask         = { param($Path) if (-not $script:Pc.Tasks.ContainsKey($Path)) { return $null }; return [pscustomobject]@{ Enabled = [bool]$script:Pc.Tasks[$Path] } }
+        SetTaskEnabled  = { param($Path, $Enabled) $script:Pc.Tasks[$Path] = [bool]$Enabled }
+        GetRule         = { param($Name) $r = $script:Pc.Rules[$Name]; if (-not $r) { return $null }; return [pscustomobject]@{ Active = [bool]$r.Active } }
+        AddRule         = { param($Name, $Program, $Service) $script:Pc.Rules[$Name] = @{ Active = $true; Program = $Program; Service = $Service } }
+        RemoveRule      = { param($Name) $script:Pc.Rules.Remove($Name) }
+        TestFile        = { param($Path) return [bool]$script:Pc.Files[$Path] }
+    }
+}
+
+function New-PretendedItem {
+    param([string[]]$Services = @(), [string[]]$Tasks = @(), [string[]]$Programs = @(), [string[]]$Blocked = @())
+    $rules = @()
+    foreach ($name in $Blocked) { $rules += [pscustomobject]@{ Name = ('Windows Debloater: ' + $name); Service = $name; Program = '%SystemRoot%\System32\svchost.exe' } }
+    foreach ($name in $Programs) { $rules += [pscustomobject]@{ Name = ('Windows Debloater: ' + $name); Service = ''; Program = ('%SystemRoot%\System32\' + $name) } }
+    return [pscustomobject]@{
+        Id = 'test.senders'; Kind = 'tweak'; Page = 'privacy'; Group = 'senders'; Row = ''; Recommended = $false; Insider = $false
+        Title = ''; NoteKey = ''; Packages = @(); Actions = @(); Registry = @()
+        Services = $Services; Tasks = $Tasks; Firewall = $rules
+    }
+}
+
+# Three services, one of them not on this PC; three tasks, one off already and one not
+# there; three rules, one for a program this PC does not have.
+$pretendedItem = New-PretendedItem -Services 'Sender', 'Idle', 'Later', 'NotOnThisPc' `
+    -Tasks '\Microsoft\Windows\Test\Collector', '\Microsoft\Windows\Test\Off', '\Microsoft\Windows\Test\Missing' `
+    -Blocked 'Sender' -Programs 'sender.exe', 'gone.exe'
+
+function Get-PretendedState {
+    param($Item)
+    return [string](Get-DebloaterState -Catalog @($Item))[$Item.Id].State
+}
+
+Check 'services, tasks and firewall rules are left to the elevated worker, and a dry run only says what it would do' {
+    New-PretendedPc
+    try {
+        Assert (Test-DebloaterItemNeedsAdmin $pretendedItem) 'the item does not ask for administrator'
+        Assert (-not (Test-DebloaterItemHasScope $pretendedItem 'User')) 'the worker without elevation was given work'
+        Assert ((Get-PretendedState $pretendedItem) -eq 'todo') 'the item is not seen as to do'
+        $journal = New-Object System.Collections.ArrayList
+        [void](Invoke-DebloaterItem $pretendedItem 'User' $null $false $journal)
+        $messages = @(Invoke-DebloaterItem $pretendedItem 'Admin' $null $true $journal)
+        Assert ($journal.Count -eq 0) 'something was recorded'
+        Assert ($script:Pc.Services.Sender.Start -eq 'Auto' -and $script:Pc.Services.Sender.Running) 'a service was changed'
+        Assert ($script:Pc.Tasks['\Microsoft\Windows\Test\Collector']) 'a task was changed'
+        Assert ($script:Pc.Rules.Count -eq 0) 'a rule was added'
+        # Three services, one task that is still on, two rules for what this PC has.
+        Assert ($messages.Count -eq 6) "expected 6 messages, got $($messages.Count)"
+        Assert (@((Get-DebloaterItemDetails $pretendedItem) -split "`n").Count -eq 10) 'the details do not list every change'
+        Assert ((Get-DebloaterItemKey $pretendedItem) -eq 'Sender') 'the item is not named after what it touches'
+    } finally { Set-DebloaterSystem $null }
+}
+
+Check 'a service is stopped and disabled, a task disabled and a rule added, and revert puts each back as it was' {
+    New-PretendedPc
+    $script:Pc.Stubborn['Later'] = $true
+    $collector = '\Microsoft\Windows\Test\Collector'
+    try {
+        $journal = New-Object System.Collections.ArrayList
+        [void](Invoke-DebloaterItem $pretendedItem 'Admin' $null $false $journal)
+        Assert ($script:Pc.Services.Sender.Start -eq 'Disabled' -and -not $script:Pc.Services.Sender.Running) 'the running service was not stopped and disabled'
+        Assert ($script:Pc.Services.Idle.Start -eq 'Disabled') 'the idle service was not disabled'
+        Assert ($script:Pc.Services.Later.Start -eq 'Disabled' -and $script:Pc.Services.Later.Running) 'a service that will not stop should still be disabled'
+        Assert (-not $script:Pc.Tasks[$collector]) 'the task was not disabled'
+        Assert ($script:Pc.Rules.Count -eq 2) "expected 2 rules, got $($script:Pc.Rules.Count)"
+        Assert ($script:Pc.Rules['Windows Debloater: Sender'].Service -eq 'Sender') 'the rule for the service does not name it'
+        Assert ($script:Pc.Rules['Windows Debloater: sender.exe'].Program -eq '%SystemRoot%\System32\sender.exe') 'the rule for the program does not name it'
+        Assert ($journal.Count -eq 6) "expected 6 journal entries, got $($journal.Count)"
+        Assert ((Get-PretendedState $pretendedItem) -eq 'done') 'the item is not seen as done'
+
+        $again = New-Object System.Collections.ArrayList
+        [void](Invoke-DebloaterItem $pretendedItem 'Admin' $null $false $again)
+        Assert ($again.Count -eq 0) 'applying again recorded changes'
+
+        $file = Join-Path $env:TEMP ('debloater-journal-' + [guid]::NewGuid().ToString('N') + '.json')
+        try {
+            Write-DebloaterJson $journal.ToArray() $file
+            $entries = @(Read-DebloaterJson $file)
+            foreach ($entry in $entries) {
+                Assert (Test-DebloaterEntryUndoable $entry) "an entry of kind $($entry.Kind) cannot be reverted"
+                Assert ((Get-DebloaterEntryGroup $entry) -eq 'settings') "an entry of kind $($entry.Kind) is not counted with the settings"
+            }
+            for ($i = $entries.Count - 1; $i -ge 0; $i--) { [void](Undo-DebloaterEntry $entries[$i]) }
+        } finally {
+            if (Test-Path $file) { Remove-Item -LiteralPath $file -Force }
+        }
+        Assert ($script:Pc.Services.Sender.Start -eq 'Auto' -and $script:Pc.Services.Sender.Running) 'the running service is not back'
+        Assert ($script:Pc.Services.Idle.Start -eq 'Manual' -and -not $script:Pc.Services.Idle.Running) 'the idle service is not back as it was'
+        Assert ($script:Pc.Services.Later.Start -eq 'DelayedAuto') 'the delayed start was lost'
+        Assert ($script:Pc.Tasks[$collector]) 'the task is not enabled again'
+        Assert (-not $script:Pc.Tasks['\Microsoft\Windows\Test\Off']) 'a task that was off before was switched on'
+        Assert ($script:Pc.Rules.Count -eq 0) 'a rule was left behind'
+        Assert ((Get-PretendedState $pretendedItem) -eq 'todo') 'the item is not to do again'
+    } finally { Set-DebloaterSystem $null }
+}
+
+Check 'what this PC does not have is left out, and a rule that was switched off is put in again' {
+    New-PretendedPc
+    try {
+        $absent = New-PretendedItem -Services 'NotOnThisPc' -Tasks '\Microsoft\Windows\Test\Missing' -Programs 'gone.exe' -Blocked 'NotOnThisPc'
+        Assert ((Get-PretendedState $absent) -eq 'absent') 'an item about things this PC does not have should not be listed'
+        $journal = New-Object System.Collections.ArrayList
+        [void](Invoke-DebloaterItem $absent 'Admin' $null $false $journal)
+        Assert ($journal.Count -eq 0 -and $script:Pc.Rules.Count -eq 0) 'something was changed for an item that is not here'
+
+        $rule = New-PretendedItem -Programs 'sender.exe'
+        $script:Pc.Rules['Windows Debloater: sender.exe'] = @{ Active = $false }
+        Assert ((Get-PretendedState $rule) -eq 'todo') 'a rule that is switched off counts as in place'
+        [void](Invoke-DebloaterItem $rule 'Admin' $null $false $journal)
+        Assert ($script:Pc.Rules['Windows Debloater: sender.exe'].Active) 'the rule was not put in again'
+        Assert ($journal.Count -eq 1) 'the new rule was not recorded'
+    } finally { Set-DebloaterSystem $null }
+}
+
+Check 'the real services, tasks and firewall are read without changing them' {
+    # The stand-ins are gone again: this looks at the PC itself, and only looks.
+    foreach ($item in @($catalog | Where-Object { (@($_.Services).Count + @($_.Tasks).Count + @($_.Firewall).Count) -gt 0 })) {
+        foreach ($name in @($item.Services)) {
+            $info = Get-DebloaterSystemInfo 'GetService' $name
+            if ($info) { Assert ($info.Start -in 'Auto', 'DelayedAuto', 'Manual', 'Disabled', 'Other') "$name has an unknown start type" }
+        }
+        foreach ($path in @($item.Tasks)) {
+            $info = Get-DebloaterSystemInfo 'GetTask' $path
+            if ($info) { Assert ($info.Enabled -is [bool]) "$path does not say whether it is enabled" }
+        }
+    }
+    Assert ($null -eq (Get-DebloaterSystemInfo 'GetService' 'DebloaterNoSuchService')) 'a service that does not exist was found'
+    Assert ($null -eq (Get-DebloaterSystemInfo 'GetTask' '\Microsoft\Windows\DebloaterNoSuchFolder\Task')) 'a task that does not exist was found'
+    Assert ($null -eq (Get-DebloaterSystemInfo 'GetRule' 'Windows Debloater: no such rule')) 'a rule that does not exist was found'
+    Assert (-not (Get-DebloaterSystemInfo 'TestFile' '%SystemRoot%\System32\debloater-no-such-file.exe')) 'a file that does not exist was found'
+    Assert (Get-DebloaterSystemInfo 'TestFile' '%SystemRoot%\System32\svchost.exe') 'svchost.exe was not found'
+}
 
 # ---------------------------------------------------------------- Workers and window (dry run)
 
@@ -444,7 +662,7 @@ Check 'the window opens with the ticks it was closed with' {
 }
 
 Check 'every page has an icon' {
-    foreach ($name in 'overview', 'apps', 'ads', 'edge', 'look', 'onedrive', 'history', 'settings') {
+    foreach ($name in 'overview', 'apps', 'ads', 'privacy', 'edge', 'look', 'onedrive', 'history', 'settings') {
         Assert (Test-Path -LiteralPath (Join-Path $src ('ui\icons\' + $name + '.png'))) "missing ui\icons\$name.png (put it in design\icons and run scripts\import-icons.ps1)"
     }
 }

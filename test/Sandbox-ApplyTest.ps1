@@ -3,10 +3,12 @@
 # starts it there automatically.
 #
 # What it does:
-#   1. Records the current value of every registry setting in the catalog.
+#   1. Records the current value of every registry setting in the catalog, how every
+#      service in it starts and whether it runs, whether every scheduled task in it is
+#      enabled, and which of its firewall rules exist.
 #   2. Applies every item that still needs doing, through the same workers the window uses.
 #   3. Checks that the tool now sees each of those items as done.
-#   4. Undoes the run and checks that every recorded value is back exactly as it was.
+#   4. Undoes the run and checks that everything recorded is back exactly as it was.
 #
 # OneDrive removal is left out: the sandbox has no OneDrive to remove.
 #
@@ -54,6 +56,24 @@ function Get-Snapshot {
         foreach ($entry in @($item.Registry)) {
             $value = Get-DebloaterRegValue (Resolve-DebloaterRegPath $entry.Path $null) $entry.Name
             $snapshot[$entry.Path + '\' + $entry.Name] = [pscustomobject]@{ Exists = $value.Exists; Value = "$($value.Value)" }
+        }
+        foreach ($name in @($item.Services)) {
+            $info = Get-DebloaterSystemInfo 'GetService' $name
+            $value = ''
+            if ($info) { $value = [string]$info.Start + ', running: ' + [bool]$info.Running }
+            $snapshot['service ' + $name] = [pscustomobject]@{ Exists = [bool]$info; Value = $value }
+        }
+        foreach ($path in @($item.Tasks)) {
+            $info = Get-DebloaterSystemInfo 'GetTask' $path
+            $value = ''
+            if ($info) { $value = 'enabled: ' + [bool]$info.Enabled }
+            $snapshot['task ' + $path] = [pscustomobject]@{ Exists = [bool]$info; Value = $value }
+        }
+        foreach ($rule in @($item.Firewall)) {
+            $info = Get-DebloaterSystemInfo 'GetRule' $rule.Name
+            $value = ''
+            if ($info) { $value = 'active: ' + [bool]$info.Active }
+            $snapshot['firewall rule ' + $rule.Name] = [pscustomobject]@{ Exists = [bool]$info; Value = $value }
         }
     }
     return $snapshot
@@ -126,8 +146,18 @@ if (-not $DryRun) {
     Add-Check 'every applied item is now seen as done' ($stillTodo.Count -eq 0) ('still to do: ' + ($stillTodo -join ', '))
 
     $afterApply = Get-Snapshot
-    $changedCount = @($before.Keys | Where-Object { $before[$_].Exists -ne $afterApply[$_].Exists -or $before[$_].Value -ne $afterApply[$_].Value }).Count
-    Add-Check 'applying changed registry values' ($changedCount -gt 0 -or $todo.Count -eq 0) 'no registry value changed'
+    $changed = @($before.Keys | Where-Object { $before[$_].Exists -ne $afterApply[$_].Exists -or $before[$_].Value -ne $afterApply[$_].Value })
+    Add-Check 'applying changed registry values' (@($changed | Where-Object { $_ -match '^HK' }).Count -gt 0 -or $todo.Count -eq 0) 'no registry value changed'
+    # Services, tasks and firewall rules: each kind that had something to do shows a change.
+    foreach ($kind in 'service', 'task', 'firewall rule') {
+        $due = @($todo | Where-Object {
+            ($kind -eq 'service' -and @($_.Services).Count -gt 0) -or ($kind -eq 'task' -and @($_.Tasks).Count -gt 0) -or
+            ($kind -eq 'firewall rule' -and @($_.Firewall).Count -gt 0) }).Count
+        if ($due -eq 0) { continue }
+        $seen = @($changed | Where-Object { $_ -like ($kind + ' *') })
+        Add-Check ("applying changed what was to do of kind: " + $kind) ($seen.Count -gt 0) 'nothing of that kind changed'
+        foreach ($key in $seen) { Write-Host ('      ' + $key + ': ' + $before[$key].Value + ' -> ' + $afterApply[$key].Value) }
+    }
 
     # ------------------------------------------------------------ Undo
 
@@ -146,7 +176,7 @@ if (-not $DryRun) {
 
     $afterUndo = Get-Snapshot
     $different = @($before.Keys | Where-Object { $before[$_].Exists -ne $afterUndo[$_].Exists -or $before[$_].Value -ne $afterUndo[$_].Value })
-    Add-Check 'after undo every registry value is back as it was' ($different.Count -eq 0) ('not restored: ' + ($different -join ', '))
+    Add-Check 'after undo every setting, service, task and firewall rule is back as it was' ($different.Count -eq 0) ('not restored: ' + (@($different | ForEach-Object { $_ + ' (' + $before[$_].Value + ' -> ' + $afterUndo[$_].Value + ')' }) -join ', '))
 }
 
 # ---------------------------------------------------------------- Report

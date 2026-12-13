@@ -29,10 +29,15 @@ namespace Debloater.Ui
     }
 
     // One thing the tool can change: an app to remove or a setting to switch off.
+    // It is also a row that holds several such changes: the row's own tick then stands
+    // for all of them, and opening the row shows each with a tick of its own.
     public class ItemVm : Observable
     {
-        // Raised when a person ticks or unticks any item.
+        // Raised when a person ticks or unticks any item. For a row that holds several
+        // changes it is raised once, by the row, after all of them were set.
         public static event EventHandler AnySelectionChanged;
+
+        public ItemVm() { Parts = new ObservableCollection<ItemVm>(); }
 
         public string Id { get; set; }
         public string Title { get; set; }
@@ -45,7 +50,77 @@ namespace Debloater.Ui
         public string RecommendedText { get; set; }
         public string DetailsLabel { get; set; }
 
+        // What a change inside a row touches: the name of a setting, a service or a task.
+        public string Hint { get; set; }
+        // A word of caution in a box, such as "Back on", and what it means.
+        public string Flag { get; set; }
+        public string FlagTip { get; set; }
+        public bool HasFlag { get { return !string.IsNullOrEmpty(Flag); } }
+
         public bool HasDescription { get { return !string.IsNullOrEmpty(Description); } }
+
+        // The changes inside this row. Empty for a row that is one change itself.
+        public ObservableCollection<ItemVm> Parts { get; private set; }
+        public bool HasParts { get { return Parts.Count > 0; } }
+        // The line that opens the row: how many changes it holds, and, with {0} and {1},
+        // how many of them are ticked when not all are.
+        public string PartsLabel { get; set; }
+        public string PartsSomeFormat { get; set; }
+
+        public void AddPart(ItemVm part)
+        {
+            Parts.Add(part);
+            part.PropertyChanged += OnPartChanged;
+        }
+
+        void OnPartChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != "IsSelected") return;
+            Raise("Check");
+            Raise("ToggleLabel");
+        }
+
+        int TickedParts()
+        {
+            int count = 0;
+            foreach (ItemVm part in Parts) if (part.IsSelected) count++;
+            return count;
+        }
+
+        // What the line under the title says.
+        public string ToggleLabel
+        {
+            get
+            {
+                if (Parts.Count == 0) return DetailsLabel;
+                int ticked = TickedParts();
+                if (ticked == 0 || ticked == Parts.Count || string.IsNullOrEmpty(PartsSomeFormat)) return PartsLabel;
+                return string.Format(PartsSomeFormat, ticked, Parts.Count);
+            }
+        }
+
+        // The row's tick: on, off, or in between when only some of its changes are ticked.
+        public bool? Check
+        {
+            get
+            {
+                if (Parts.Count == 0) return selected;
+                int ticked = TickedParts();
+                if (ticked == 0) return false;
+                if (ticked == Parts.Count) return true;
+                return null;
+            }
+            set
+            {
+                bool on = value == true;
+                if (Parts.Count == 0) { IsSelected = on; return; }
+                foreach (ItemVm part in Parts) part.SetSelectedQuietly(on);
+                Raise("Check");
+                Raise("ToggleLabel");
+                EventHandler handler = AnySelectionChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
+            }
+        }
 
         bool selected;
         public bool IsSelected
@@ -56,6 +131,7 @@ namespace Debloater.Ui
                 if (selected == value) return;
                 selected = value;
                 Raise("IsSelected");
+                Raise("Check");
                 EventHandler handler = AnySelectionChanged;
                 if (handler != null) handler(this, EventArgs.Empty);
             }
@@ -67,14 +143,26 @@ namespace Debloater.Ui
             if (selected == value) return;
             selected = value;
             Raise("IsSelected");
+            Raise("Check");
         }
 
         bool expanded;
         public bool IsExpanded
         {
             get { return expanded; }
-            set { if (expanded == value) return; expanded = value; Raise("IsExpanded"); }
+            set
+            {
+                if (expanded == value) return;
+                expanded = value;
+                Raise("IsExpanded");
+                Raise("ShowDetails");
+                Raise("ShowParts");
+            }
         }
+
+        // Opened, a row shows either what it changes or the changes it holds.
+        public bool ShowDetails { get { return expanded && Parts.Count == 0; } }
+        public bool ShowParts { get { return expanded && Parts.Count > 0; } }
     }
 
     public class GroupVm
@@ -82,6 +170,12 @@ namespace Debloater.Ui
         public GroupVm() { Items = new ObservableCollection<ItemVm>(); }
         public string Title { get; set; }
         public string CountText { get; set; }
+        // A line under the label that says what the catch of this group is, in three
+        // pieces so that the middle one can stand out. Empty hides the line.
+        public string Note { get; set; }
+        public string NoteStrong { get; set; }
+        public string NoteTail { get; set; }
+        public bool HasNote { get { return !string.IsNullOrEmpty(Note) || !string.IsNullOrEmpty(NoteStrong); } }
         public ObservableCollection<ItemVm> Items { get; private set; }
     }
 

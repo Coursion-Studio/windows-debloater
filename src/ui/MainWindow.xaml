@@ -1102,7 +1102,14 @@
                     </VisualTransition>
                   </VisualStateGroup.Transitions>
                   <VisualState x:Name="Unchecked"/>
-                  <VisualState x:Name="Indeterminate"/>
+                  <!-- A row that holds several changes, with only some of them ticked. -->
+                  <VisualState x:Name="Indeterminate">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Box" Storyboard.TargetProperty="Opacity" To="0" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxSome" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="Dash" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
                   <VisualState x:Name="Checked">
                     <Storyboard>
                       <DoubleAnimation Storyboard.TargetName="Box" Storyboard.TargetProperty="Opacity" To="0" Duration="0"/>
@@ -1124,6 +1131,8 @@
                 </Grid.ColumnDefinitions>
                 <Grid Width="20" Height="20" VerticalAlignment="Top" Margin="0,1,14,0">
                   <Border x:Name="Box" CornerRadius="6" BorderThickness="1.5" BorderBrush="{DynamicResource BoxBorder}" Background="Transparent"/>
+                  <Border x:Name="BoxSome" CornerRadius="6" BorderThickness="1.5" BorderBrush="{DynamicResource Line}" Background="{DynamicResource Wash}" Opacity="0"/>
+                  <Rectangle x:Name="Dash" Width="9" Height="2" RadiusX="1" RadiusY="1" Fill="{DynamicResource AccentText}" Opacity="0"/>
                   <Border x:Name="BoxFill" CornerRadius="6" Background="{DynamicResource AccentFill}" Opacity="0" RenderTransformOrigin="0.5,0.5">
                     <Border.RenderTransform>
                       <ScaleTransform ScaleX="0.5" ScaleY="0.5"/>
@@ -1209,9 +1218,113 @@
       </Setter>
     </Style>
 
+    <!-- One of the changes inside a row: a smaller tick of its own, its name, and on the
+         right the setting, service or task it is about. -->
+    <Style x:Key="PartRow" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Background="Transparent">
+              <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup x:Name="CommonStates">
+                  <VisualStateGroup.Transitions>
+                    <VisualTransition GeneratedDuration="0:0:0.13"/>
+                  </VisualStateGroup.Transitions>
+                  <VisualState x:Name="Normal"/>
+                  <VisualState x:Name="MouseOver">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                  <VisualState x:Name="Pressed">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="0.55" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                  <VisualState x:Name="Disabled"/>
+                </VisualStateGroup>
+                <VisualStateGroup x:Name="CheckStates">
+                  <VisualStateGroup.Transitions>
+                    <VisualTransition GeneratedDuration="0:0:0.2">
+                      <VisualTransition.GeneratedEasingFunction>
+                        <QuinticEase EasingMode="EaseOut"/>
+                      </VisualTransition.GeneratedEasingFunction>
+                    </VisualTransition>
+                  </VisualStateGroup.Transitions>
+                  <VisualState x:Name="Unchecked"/>
+                  <VisualState x:Name="Indeterminate"/>
+                  <VisualState x:Name="Checked">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Box" Storyboard.TargetProperty="Opacity" To="0" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxFill" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxFill" To="1" Duration="0"
+                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxFill" To="1" Duration="0"
+                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"/>
+                      <DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="StrokeDashOffset" To="0" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                </VisualStateGroup>
+              </VisualStateManager.VisualStateGroups>
+              <Border x:Name="Hover" Margin="4,1,4,1" CornerRadius="6" Background="{DynamicResource ChipFill}" Opacity="0"/>
+              <Grid Margin="12,7,13,7">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid Width="16" Height="16" VerticalAlignment="Center" Margin="0,0,12,0">
+                  <Border x:Name="Box" CornerRadius="4.5" BorderThickness="1.5" BorderBrush="{DynamicResource BoxBorder}" Background="Transparent"/>
+                  <Border x:Name="BoxFill" CornerRadius="4.5" Background="{DynamicResource AccentFill}" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                    <Border.RenderTransform>
+                      <ScaleTransform ScaleX="0.5" ScaleY="0.5"/>
+                    </Border.RenderTransform>
+                  </Border>
+                  <Path x:Name="Tick" Data="M 4,8.3 L 6.9,11 L 12,5.3" Stroke="{DynamicResource OnAccent}" StrokeThickness="1.8"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                        StrokeDashCap="Round" StrokeDashArray="9 9" StrokeDashOffset="9.6"/>
+                </Grid>
+                <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+              </Grid>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <DataTemplate x:Key="PartTemplate">
+      <CheckBox Style="{StaticResource PartRow}" IsChecked="{Binding IsSelected, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding Hint}" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                     Foreground="{DynamicResource Text4}" VerticalAlignment="Center" Margin="14,0,0,0" ToolTip="{Binding Details}"/>
+          <Border DockPanel.Dock="Right" Style="{StaticResource Chip}" Background="{DynamicResource CautionBg}" BorderBrush="{DynamicResource CautionLine}"
+                  Margin="12,0,0,0" Visibility="{Binding HasFlag, Converter={StaticResource BoolVis}}" ToolTip="{Binding FlagTip}">
+            <TextBlock Text="{Binding Flag}" FontSize="11" Foreground="{DynamicResource CautionFg}"/>
+          </Border>
+          <TextBlock x:Name="PartTitle" Text="{Binding Title}" FontSize="13" Foreground="{DynamicResource Text}" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+      </CheckBox>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding IsSelected}" Value="False">
+          <Setter TargetName="PartTitle" Property="Foreground" Value="{DynamicResource Text2}"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- A row of an area. Its tick stands for the one change it is, or for all the changes
+         it holds. The line under the title opens it: to what it changes, or to those
+         changes, each with a tick of its own. They sit under the row and not inside it,
+         so that a click between two of them does not tick the whole row. -->
     <DataTemplate x:Key="ItemTemplate">
       <Grid>
-        <CheckBox Style="{StaticResource ItemRow}" IsChecked="{Binding IsSelected, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <CheckBox Style="{StaticResource ItemRow}" IsChecked="{Binding Check, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}">
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
@@ -1222,10 +1335,10 @@
               <TextBlock Text="{Binding Description}" Foreground="{DynamicResource Text2}" FontSize="12" TextWrapping="Wrap"
                          Margin="0,2,0,0" Visibility="{Binding HasDescription, Converter={StaticResource BoolVis}}"/>
               <StackPanel Orientation="Horizontal" Margin="-7,5,0,-3">
-                <ToggleButton Style="{StaticResource DetailsToggle}" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Content="{Binding DetailsLabel}"/>
+                <ToggleButton Style="{StaticResource DetailsToggle}" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Content="{Binding ToggleLabel}"/>
               </StackPanel>
               <Border x:Name="DetailsPanel" CornerRadius="8" Background="{DynamicResource Well}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1"
-                      Padding="12,9,12,10" Margin="0,8,0,2" Visibility="{Binding IsExpanded, Converter={StaticResource BoolVis}}">
+                      Padding="12,9,12,10" Margin="0,8,0,2" Visibility="{Binding ShowDetails, Converter={StaticResource BoolVis}}">
                 <Border.RenderTransform>
                   <TranslateTransform Y="0"/>
                 </Border.RenderTransform>
@@ -1234,6 +1347,10 @@
               </Border>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="14,0,0,0">
+              <Border Style="{StaticResource Chip}" Background="{DynamicResource CautionBg}" BorderBrush="{DynamicResource CautionLine}" Margin="6,0,0,0"
+                      Visibility="{Binding HasFlag, Converter={StaticResource BoolVis}}" ToolTip="{Binding FlagTip}">
+                <TextBlock Text="{Binding Flag}" FontSize="11" Foreground="{DynamicResource CautionFg}"/>
+              </Border>
               <Border Style="{StaticResource Chip}" Margin="6,0,0,0" Visibility="{Binding Recommended, Converter={StaticResource BoolVis}}">
                 <TextBlock Text="{Binding RecommendedText}" FontSize="11" Foreground="{DynamicResource Text2}"/>
               </Border>
@@ -1247,6 +1364,13 @@
             </StackPanel>
           </Grid>
         </CheckBox>
+        <Border x:Name="PartsPanel" Grid.Row="1" CornerRadius="9" Background="{DynamicResource Well}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1"
+                Padding="0,4,0,4" Margin="51,-5,17,14" Visibility="{Binding ShowParts, Converter={StaticResource BoolVis}}">
+          <Border.RenderTransform>
+            <TranslateTransform Y="0"/>
+          </Border.RenderTransform>
+          <ItemsControl ItemsSource="{Binding Parts}" ItemTemplate="{StaticResource PartTemplate}" Focusable="False"/>
+        </Border>
         <Border x:Name="Sep" Style="{StaticResource Rule}"/>
       </Grid>
       <DataTemplate.Triggers>
@@ -1259,6 +1383,13 @@
               <Storyboard>
                 <DoubleAnimation Storyboard.TargetName="DetailsPanel" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.2"/>
                 <DoubleAnimation Storyboard.TargetName="DetailsPanel" From="-6" To="0" Duration="0:0:0.24"
+                                 Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)">
+                  <DoubleAnimation.EasingFunction>
+                    <QuinticEase EasingMode="EaseOut"/>
+                  </DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="PartsPanel" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.2"/>
+                <DoubleAnimation Storyboard.TargetName="PartsPanel" From="-6" To="0" Duration="0:0:0.24"
                                  Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)">
                   <DoubleAnimation.EasingFunction>
                     <QuinticEase EasingMode="EaseOut"/>
@@ -1297,6 +1428,9 @@
           <TextBlock Style="{StaticResource Caps}" Text="{Binding Title}" VerticalAlignment="Center"/>
           <TextBlock Style="{StaticResource Caps}" Text="{Binding CountText}" Margin="10,0,0,0" Foreground="{DynamicResource Text4}" VerticalAlignment="Center"/>
         </StackPanel>
+        <!-- What the catch of this group is, with the part that matters most set apart. -->
+        <TextBlock FontSize="12" Foreground="{DynamicResource Text3}" TextWrapping="Wrap" Margin="4,-3,4,10"
+                   Visibility="{Binding HasNote, Converter={StaticResource BoolVis}}"><Run Text="{Binding Note, Mode=OneWay}"/><Run Text="{Binding NoteStrong, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource Text2}"/><Run Text="{Binding NoteTail, Mode=OneWay}"/></TextBlock>
         <Border Style="{StaticResource Card}">
           <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource ItemTemplate}" Focusable="False"/>
         </Border>

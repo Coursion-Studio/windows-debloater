@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 - 2026-12-13
+
+Privacy, in three levels.
+
+- **A sixth area, Privacy**, for what Windows sends to Microsoft about you and this PC. Ticked for you: only the required diagnostic data and no feedback questions, typing, handwriting and speech kept on the PC, no activity or search history, and Edge not reporting what you browse. Where Windows has a switch of its own for one of these, it is set the way Settings sets it.
+- **Your call, on the same page:** Recall snapshots, error reports, location and Find my device. Each says what its catch is.
+- **Stop the senders.** The telemetry service can be stopped and disabled, and the scheduled tasks that collect data about your apps, devices and crashes can be switched off one by one. A big Windows update can switch them back on; the tool then lists them again, marked **Back on**.
+- **Block in the firewall.** Outbound block rules in Windows' own firewall for the telemetry service and for error reporting. They are tied to the service and the programs, never to address lists.
+- **Rows that open.** A row can hold several changes. Its tick stands for all of them; open it and each has a tick of its own, with the setting, service or task it is about beside it.
+- **Revert** knows the new kinds: a service starts again the way it did, a task is enabled again, a firewall rule is removed. One thing cannot come back, the snapshots Windows deletes when Recall is turned off, and the tool says so before you confirm.
+- On a PC in the Windows Insider Program the diagnostic data change is not ticked unasked, because preview builds need the optional data.
+- Left out on purpose: blocking by address list or hosts file, and anything that would stop Windows Update, the Store, Defender or sign-in.
+
 ## 0.5.0 - 2026-11-21
 
 Your picks, kept.

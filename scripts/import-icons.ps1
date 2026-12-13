@@ -4,7 +4,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\import-icons.ps1
 #
-# Expected file names: overview, apps, ads, edge, look, onedrive, history, settings.
+# Expected file names: overview, apps, ads, privacy, edge, look, onedrive, history, settings.
 # Use .png or .jpg files; Windows cannot read .webp without an extra codec.
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +12,7 @@ Add-Type -AssemblyName PresentationCore, WindowsBase
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'design\icons'
 $target = Join-Path $root 'src\ui\icons'
-$names = @('overview', 'apps', 'ads', 'edge', 'look', 'onedrive', 'history', 'settings')
+$names = @('overview', 'apps', 'ads', 'privacy', 'edge', 'look', 'onedrive', 'history', 'settings')
 $size = 256
 
 if (-not (Test-Path -LiteralPath $source)) {

@@ -77,6 +77,164 @@
     },
 
     {
+      "id": "privacy.diag.level", "page": "privacy", "group": "settings", "row": "privacy.diag", "recommended": true, "insider": true,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection", "name": "AllowTelemetry", "value": 1 },
+        { "path": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection", "name": "MaxTelemetryAllowed", "value": 1 },
+        { "path": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Diagnostics\\DiagTrack", "name": "ShowedToastAtLevel", "value": 1 }
+      ]
+    },
+    {
+      "id": "privacy.diag.feedback", "page": "privacy", "group": "settings", "row": "privacy.diag", "recommended": true,
+      "registry": [
+        { "path": "HKCU\\Software\\Microsoft\\Siuf\\Rules", "name": "NumberOfSIUFInPeriod", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.typing.samples", "page": "privacy", "group": "settings", "row": "privacy.typing", "recommended": true,
+      "registry": [
+        { "path": "HKCU\\Software\\Microsoft\\Input\\TIPC", "name": "Enabled", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.typing.dictionary", "page": "privacy", "group": "settings", "row": "privacy.typing", "recommended": true,
+      "registry": [
+        { "path": "HKCU\\Software\\Microsoft\\InputPersonalization", "name": "RestrictImplicitInkCollection", "value": 1 },
+        { "path": "HKCU\\Software\\Microsoft\\InputPersonalization", "name": "RestrictImplicitTextCollection", "value": 1 },
+        { "path": "HKCU\\Software\\Microsoft\\InputPersonalization\\TrainedDataStore", "name": "HarvestContacts", "value": 0 },
+        { "path": "HKCU\\Software\\Microsoft\\Personalization\\Settings", "name": "AcceptedPrivacyPolicy", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.typing.speech", "page": "privacy", "group": "settings", "row": "privacy.typing", "recommended": true,
+      "registry": [
+        { "path": "HKCU\\Software\\Microsoft\\Speech_OneCore\\Settings\\OnlineSpeechPrivacy", "name": "HasAccepted", "value": 0, "absent": true }
+      ]
+    },
+    {
+      "id": "privacy.history.activity", "page": "privacy", "group": "settings", "row": "privacy.history", "recommended": true,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System", "name": "PublishUserActivities", "value": 0 },
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System", "name": "UploadUserActivities", "value": 0 },
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System", "name": "EnableActivityFeed", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.history.apps", "page": "privacy", "group": "settings", "row": "privacy.history", "recommended": true,
+      "registry": [
+        { "path": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "Start_TrackProgs", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.history.search", "page": "privacy", "group": "settings", "row": "privacy.history", "recommended": true,
+      "registry": [
+        { "path": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings", "name": "IsDeviceSearchHistoryEnabled", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.history.cloud", "page": "privacy", "group": "settings", "row": "privacy.history", "recommended": true,
+      "registry": [
+        { "path": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings", "name": "IsMSACloudSearchEnabled", "value": 0 },
+        { "path": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings", "name": "IsAADCloudSearchEnabled", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.edge.diagnostic", "page": "privacy", "group": "settings", "row": "privacy.edge", "recommended": true,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge", "name": "DiagnosticData", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.edge.personal", "page": "privacy", "group": "settings", "row": "privacy.edge", "recommended": true,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge", "name": "PersonalizationReportingEnabled", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.edge.feedback", "page": "privacy", "group": "settings", "row": "privacy.edge", "recommended": true,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge", "name": "UserFeedbackAllowed", "value": 0 }
+      ]
+    },
+    {
+      "id": "privacy.recall", "page": "privacy", "group": "settings", "recommended": false,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "DisableAIDataAnalysis", "value": 1 }
+      ]
+    },
+    {
+      "id": "privacy.error-reports", "page": "privacy", "group": "settings", "recommended": false,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting", "name": "Disabled", "value": 1 }
+      ]
+    },
+    {
+      "id": "privacy.location.access", "page": "privacy", "group": "settings", "row": "privacy.location", "recommended": false,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors", "name": "DisableLocation", "value": 1 }
+      ]
+    },
+    {
+      "id": "privacy.location.find", "page": "privacy", "group": "settings", "row": "privacy.location", "recommended": false,
+      "registry": [
+        { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\FindMyDevice", "name": "AllowFindMyDevice", "value": 0 }
+      ]
+    },
+
+    {
+      "id": "privacy.service.diagtrack", "page": "privacy", "group": "senders", "recommended": false,
+      "services": ["DiagTrack"]
+    },
+    {
+      "id": "privacy.task.appraiser", "page": "privacy", "group": "senders", "row": "privacy.tasks", "recommended": false,
+      "tasks": [
+        "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser",
+        "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser Exp"
+      ]
+    },
+    {
+      "id": "privacy.task.backup", "page": "privacy", "group": "senders", "row": "privacy.tasks", "recommended": false,
+      "tasks": ["\\Microsoft\\Windows\\Application Experience\\MareBackup"]
+    },
+    {
+      "id": "privacy.task.usage", "page": "privacy", "group": "senders", "row": "privacy.tasks", "recommended": false,
+      "tasks": ["\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator"]
+    },
+    {
+      "id": "privacy.task.usb", "page": "privacy", "group": "senders", "row": "privacy.tasks", "recommended": false,
+      "tasks": ["\\Microsoft\\Windows\\Customer Experience Improvement Program\\UsbCeip"]
+    },
+    {
+      "id": "privacy.task.disk", "page": "privacy", "group": "senders", "row": "privacy.tasks", "recommended": false,
+      "tasks": ["\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector"]
+    },
+    {
+      "id": "privacy.task.feedback", "page": "privacy", "group": "senders", "row": "privacy.tasks", "recommended": false,
+      "tasks": [
+        "\\Microsoft\\Windows\\Feedback\\Siuf\\DmClient",
+        "\\Microsoft\\Windows\\Feedback\\Siuf\\DmClientOnScenarioDownload"
+      ]
+    },
+    {
+      "id": "privacy.task.error-queue", "page": "privacy", "group": "senders", "row": "privacy.tasks", "recommended": false,
+      "tasks": ["\\Microsoft\\Windows\\Windows Error Reporting\\QueueReporting"]
+    },
+
+    {
+      "id": "privacy.block.diagtrack", "page": "privacy", "group": "firewall", "row": "privacy.block", "recommended": false,
+      "firewall": [{ "service": "DiagTrack" }]
+    },
+    {
+      "id": "privacy.block.errors", "page": "privacy", "group": "firewall", "row": "privacy.block", "recommended": false,
+      "firewall": [
+        { "program": "%SystemRoot%\\System32\\wermgr.exe" },
+        { "program": "%SystemRoot%\\System32\\WerFault.exe" },
+        { "program": "%SystemRoot%\\SysWOW64\\wermgr.exe" },
+        { "program": "%SystemRoot%\\SysWOW64\\WerFault.exe" }
+      ]
+    },
+
+    {
       "id": "edge.autostart", "page": "edge", "group": "edge", "recommended": true,
       "actions": ["RemoveEdgeAutostart"]
     },

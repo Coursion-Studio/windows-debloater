@@ -4,6 +4,8 @@ This file is generated from `src/catalog` by `scripts/build-docs.ps1`. Do not ed
 
 Windows Debloater only changes what you tick. Items marked **admin** are machine-wide and need the one administrator prompt; everything else applies to the signed-in user only.
 
+Where several changes share one row in the tool, the row is named first and its changes follow, each of which can be ticked on its own.
+
 ## Apps
 
 ### Safe to remove
@@ -157,6 +159,89 @@ Windows Debloater only changes what you tick. Items marked **admin** are machine
   - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo\Enabled` to `0`
 - **No tailored experiences** (recommended)
   - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Privacy\TailoredExperiencesWithDiagnosticDataEnabled` to `0`
+
+## Privacy
+
+### Switched off in Windows
+
+- Send only the required diagnostic data
+  - **No optional diagnostic data** (recommended, **admin**)
+    - sets `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection\AllowTelemetry` to `1`
+    - sets `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection\MaxTelemetryAllowed` to `1`
+    - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Diagnostics\DiagTrack\ShowedToastAtLevel` to `1`
+  - **No feedback questions from Windows** (recommended)
+    - sets `HKCU\Software\Microsoft\Siuf\Rules\NumberOfSIUFInPeriod` to `0`
+- Keep typing, handwriting and speech on this PC
+  - **Don't send typing and handwriting samples** (recommended)
+    - sets `HKCU\Software\Microsoft\Input\TIPC\Enabled` to `0`
+  - **No personal dictionary from what I type** (recommended)
+    - sets `HKCU\Software\Microsoft\InputPersonalization\RestrictImplicitInkCollection` to `1`
+    - sets `HKCU\Software\Microsoft\InputPersonalization\RestrictImplicitTextCollection` to `1`
+    - sets `HKCU\Software\Microsoft\InputPersonalization\TrainedDataStore\HarvestContacts` to `0`
+    - sets `HKCU\Software\Microsoft\Personalization\Settings\AcceptedPrivacyPolicy` to `0`
+  - **Turn off online speech recognition** (recommended)
+    - sets `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy\HasAccepted` to `0`
+- No activity or search history
+  - **No activity history** (recommended, **admin**)
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\PublishUserActivities` to `0`
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\UploadUserActivities` to `0`
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\EnableActivityFeed` to `0`
+  - **Don't track which apps I open** (recommended)
+    - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_TrackProgs` to `0`
+  - **No search history on this PC** (recommended)
+    - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsDeviceSearchHistoryEnabled` to `0`
+  - **Don't search my Microsoft account from the taskbar** (recommended)
+    - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsMSACloudSearchEnabled` to `0`
+    - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsAADCloudSearchEnabled` to `0`
+- Stop Edge sending browsing data to Microsoft
+  - **No diagnostic data from Edge** (recommended, **admin**)
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Edge\DiagnosticData` to `0`
+  - **Don't use my browsing for ads and news** (recommended, **admin**)
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Edge\PersonalizationReportingEnabled` to `0`
+  - **No feedback prompts in Edge** (recommended, **admin**)
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Edge\UserFeedbackAllowed` to `0`
+- **Turn off Recall snapshots** (**admin**)
+  - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableAIDataAnalysis` to `1`
+- **Don't send error reports** (**admin**)
+  - sets `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Disabled` to `1`
+- Turn off location
+  - **No location for Windows and apps** (**admin**)
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors\DisableLocation` to `1`
+  - **Turn off Find my device** (**admin**)
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\FindMyDevice\AllowFindMyDevice` to `0`
+
+### Stop the senders
+
+- **Stop the telemetry service** (**admin**)
+  - stops the service `DiagTrack` and sets it to Disabled
+- Stop the collector tasks
+  - **No app compatibility scan** (**admin**)
+    - disables the scheduled task `\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser`
+    - disables the scheduled task `\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser Exp`
+  - **No app list for Windows Backup** (**admin**)
+    - disables the scheduled task `\Microsoft\Windows\Application Experience\MareBackup`
+  - **No usage data upload** (**admin**)
+    - disables the scheduled task `\Microsoft\Windows\Customer Experience Improvement Program\Consolidator`
+  - **No USB usage report** (**admin**)
+    - disables the scheduled task `\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip`
+  - **No disk health report** (**admin**)
+    - disables the scheduled task `\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector`
+  - **No downloads for feedback questions** (**admin**)
+    - disables the scheduled task `\Microsoft\Windows\Feedback\Siuf\DmClient`
+    - disables the scheduled task `\Microsoft\Windows\Feedback\Siuf\DmClientOnScenarioDownload`
+  - **No upload of queued error reports** (**admin**)
+    - disables the scheduled task `\Microsoft\Windows\Windows Error Reporting\QueueReporting`
+
+### Block in the firewall
+
+- Block the senders
+  - **Block the telemetry service** (**admin**)
+    - adds the outbound block rule `Windows Debloater: DiagTrack` to Windows Firewall, for the service `DiagTrack`
+  - **Block error reporting** (**admin**)
+    - adds the outbound block rule `Windows Debloater: wermgr.exe` to Windows Firewall, for `%SystemRoot%\System32\wermgr.exe`
+    - adds the outbound block rule `Windows Debloater: WerFault.exe` to Windows Firewall, for `%SystemRoot%\System32\WerFault.exe`
+    - adds the outbound block rule `Windows Debloater: wermgr.exe (32-bit)` to Windows Firewall, for `%SystemRoot%\SysWOW64\wermgr.exe`
+    - adds the outbound block rule `Windows Debloater: WerFault.exe (32-bit)` to Windows Firewall, for `%SystemRoot%\SysWOW64\WerFault.exe`
 
 ## Edge and widgets
 

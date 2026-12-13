@@ -361,11 +361,16 @@ function Get-DebloaterCatalog {
             Page        = 'apps'
             Group       = [string]$a.group
             Recommended = [bool]$a.recommended
+            Row         = ''
+            Insider     = $false
             Title       = [string]$a.title
             NoteKey     = [string](Get-OptionalProperty $a 'note')
             Packages    = @($a.packages)
             Registry    = @()
             Actions     = @()
+            Services    = @()
+            Tasks       = @()
+            Firewall    = @()
         })
     }
 
@@ -375,27 +380,61 @@ function Get-DebloaterCatalog {
         foreach ($r in @(Get-OptionalProperty $t 'registry')) {
             if ($null -eq $r) { continue }
             $admin = ([string]$r.path -like 'HKLM\*') -or [bool](Get-OptionalProperty $r 'admin')
+            # A number unless the catalog says it is a text.
+            $type = 'DWord'
+            if ([string](Get-OptionalProperty $r 'type') -eq 'String') { $type = 'String' }
             $registry += [pscustomobject]@{
                 Path  = [string]$r.path
                 Name  = [string]$r.name
                 Value = $r.value
-                Type  = 'DWord'
+                Type  = $type
                 Admin = $admin
+                # True where Windows behaves the same without the value as with it set
+                # this way: then a missing value is in place already.
+                AbsentOk = [bool](Get-OptionalProperty $r 'absent')
             }
         }
         $actions = @()
         foreach ($a in @(Get-OptionalProperty $t 'actions')) { if ($a) { $actions += [string]$a } }
+        # Services to stop and disable, by name.
+        $services = @()
+        foreach ($s in @(Get-OptionalProperty $t 'services')) { if ($s) { $services += [string]$s } }
+        # Scheduled tasks to disable, by their full path in Task Scheduler.
+        $tasks = @()
+        foreach ($s in @(Get-OptionalProperty $t 'tasks')) { if ($s) { $tasks += [string]$s } }
+        # Outbound block rules for Windows' own firewall: one for a service or one for a program.
+        $firewall = @()
+        foreach ($f in @(Get-OptionalProperty $t 'firewall')) {
+            if ($null -eq $f) { continue }
+            $service = [string](Get-OptionalProperty $f 'service')
+            $program = [string](Get-OptionalProperty $f 'program')
+            if ($service) {
+                $firewall += [pscustomobject]@{ Name = ('Windows Debloater: ' + $service); Service = $service; Program = '%SystemRoot%\System32\svchost.exe' }
+            } elseif ($program) {
+                # Windows keeps a 32-bit copy of some programs; its rule is told apart by name.
+                $name = 'Windows Debloater: ' + (Split-Path -Leaf $program)
+                if ($program -like '*\SysWOW64\*') { $name += ' (32-bit)' }
+                $firewall += [pscustomobject]@{ Name = $name; Service = ''; Program = $program }
+            }
+        }
         [void]$items.Add([pscustomobject]@{
             Id          = [string]$t.id
             Kind        = 'tweak'
             Page        = [string]$t.page
             Group       = [string]$t.group
+            # The row this change is listed under when several changes share one row.
+            Row         = [string](Get-OptionalProperty $t 'row')
             Recommended = [bool]$t.recommended
+            # True for a change that a PC in the Windows Insider Program should think twice about.
+            Insider     = [bool](Get-OptionalProperty $t 'insider')
             Title       = ''
             NoteKey     = ''
             Packages    = @()
             Registry    = $registry
             Actions     = $actions
+            Services    = $services
+            Tasks       = $tasks
+            Firewall    = $firewall
         })
     }
     return $items.ToArray()
@@ -413,12 +452,43 @@ function Get-DebloaterItemDescription {
         if ($Item.NoteKey) { return (Get-DebloaterText $Item.NoteKey) }
         return ''
     }
-    return (Get-DebloaterText ('item.' + $Item.Id + '.desc'))
+    # A change that is listed inside a row is told apart by its title alone; the row
+    # carries the description. Elsewhere a title that says it all may stand alone.
+    $key = 'item.' + $Item.Id + '.desc'
+    if ($Item.Row -or -not (Test-DebloaterText $key)) { return '' }
+    return (Get-DebloaterText $key)
+}
+
+# True when a text exists, in English at least.
+function Test-DebloaterText {
+    param([string]$Key)
+    return ($script:Fallback.ContainsKey($Key) -and [bool]$script:Fallback[$Key])
+}
+
+# The title and the description of a row that holds several changes. Not every row
+# needs a description.
+function Get-DebloaterRowTitle {
+    param([string]$Row)
+    return (Get-DebloaterText ('row.' + $Row + '.title'))
+}
+
+function Get-DebloaterRowDescription {
+    param([string]$Row)
+    $key = 'row.' + $Row + '.desc'
+    if (Test-DebloaterText $key) { return (Get-DebloaterText $key) }
+    return ''
 }
 
 function Test-DebloaterItemNeedsAdmin {
     param($Item)
+    if ((@($Item.Services).Count + @($Item.Tasks).Count + @($Item.Firewall).Count) -gt 0) { return $true }
     return (@($Item.Registry | Where-Object { $_.Admin }).Count -gt 0)
+}
+
+# The name of a scheduled task without the folders it sits in.
+function Get-DebloaterTaskName {
+    param([string]$Path)
+    return $Path.Substring($Path.LastIndexOf('\') + 1)
 }
 
 # The exact changes an item makes, one per line, for the "What this changes" panel.
@@ -430,7 +500,28 @@ function Get-DebloaterItemDetails {
         $lines += (Get-DebloaterText 'detail.registry' ($entry.Path + '\' + $entry.Name), $entry.Value)
     }
     foreach ($action in @($Item.Actions)) { $lines += (Get-DebloaterText ('detail.action.' + $action)) }
+    foreach ($name in @($Item.Services)) { $lines += (Get-DebloaterText 'detail.service' $name) }
+    foreach ($path in @($Item.Tasks)) { $lines += (Get-DebloaterText 'detail.task' $path) }
+    foreach ($rule in @($Item.Firewall)) {
+        if ($rule.Service) { $lines += (Get-DebloaterText 'detail.firewall.service' $rule.Name, $rule.Service) }
+        else { $lines += (Get-DebloaterText 'detail.firewall.program' $rule.Name, $rule.Program) }
+    }
     return ($lines -join "`n")
+}
+
+# One word for what a change touches: the name of the setting, the service, the task or
+# the program. It stands next to a change that is listed inside a row.
+function Get-DebloaterItemKey {
+    param($Item)
+    foreach ($entry in @($Item.Registry)) { return [string]$entry.Name }
+    foreach ($name in @($Item.Services)) { return [string]$name }
+    foreach ($path in @($Item.Tasks)) { return (Get-DebloaterTaskName $path) }
+    foreach ($rule in @($Item.Firewall)) {
+        if ($rule.Service) { return [string]$rule.Service }
+        return (Split-Path -Leaf $rule.Program)
+    }
+    foreach ($package in @($Item.Packages)) { return [string]$package }
+    return ''
 }
 
 # True when the item has work for the given worker ("User" or "Admin").
@@ -486,7 +577,8 @@ function Remove-DebloaterRegValue {
 function Test-DebloaterRegEntryApplied {
     param($Entry, [string]$UserSid)
     $current = Get-DebloaterRegValue (Resolve-DebloaterRegPath $Entry.Path $UserSid) $Entry.Name
-    return ($current.Exists -and ("$($current.Value)" -eq "$($Entry.Value)"))
+    if (-not $current.Exists) { return [bool]$Entry.AbsentOk }
+    return ("$($current.Value)" -eq "$($Entry.Value)")
 }
 
 # ================================================================ Native calls
@@ -828,6 +920,123 @@ function Invoke-DebloaterAction {
     throw "Unknown action: $Name"
 }
 
+# ================================================================ Services, tasks and firewall rules
+#
+# Three kinds of change that are more than a registry value: a service that is stopped
+# and disabled, a scheduled task that is disabled, and an outbound block rule in
+# Windows' own firewall. Everything that looks at them or changes them goes through
+# $script:System, a table of small functions, so that the tests can put a pretended PC
+# in its place and never stop a real service.
+
+function Get-DebloaterTaskObject {
+    param([string]$Path)
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $at = $Path.LastIndexOf('\')
+    $folder = '\'
+    if ($at -gt 0) { $folder = $Path.Substring(0, $at) }
+    try { return $scheduler.GetFolder($folder).GetTask($Path.Substring($at + 1)) } catch { return $null }
+}
+
+function New-DebloaterRealSystem {
+    return @{
+        # $null when the PC has no such service. Start is 'Auto', 'DelayedAuto',
+        # 'Manual', 'Disabled', or 'Other' for a driver, which is left alone.
+        GetService = {
+            param([string]$Name)
+            $key = 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\' + $Name
+            $start = Get-DebloaterRegValue $key 'Start'
+            if (-not $start.Exists) { return $null }
+            $mode = 'Other'
+            switch ([int]$start.Value) { 2 { $mode = 'Auto' } 3 { $mode = 'Manual' } 4 { $mode = 'Disabled' } }
+            if ($mode -eq 'Auto') {
+                $delayed = Get-DebloaterRegValue $key 'DelayedAutostart'
+                if ($delayed.Exists -and [int]$delayed.Value -eq 1) { $mode = 'DelayedAuto' }
+            }
+            $running = $false
+            try { $running = ([string](Get-Service -Name $Name -ErrorAction Stop).Status -eq 'Running') } catch {}
+            return [pscustomobject]@{ Start = $mode; Running = $running }
+        }
+        SetServiceStart = {
+            param([string]$Name, [string]$Start)
+            $word = @{ Auto = 'auto'; DelayedAuto = 'delayed-auto'; Manual = 'demand'; Disabled = 'disabled' }[$Start]
+            if (-not $word) { throw "Unknown start type: $Start" }
+            $output = & (Join-Path $env:SystemRoot 'System32\sc.exe') config $Name start= $word
+            if ($LASTEXITCODE -ne 0) { throw ((@($output) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) -join ' ') }
+        }
+        StopService = { param([string]$Name) Stop-Service -Name $Name -Force -ErrorAction Stop }
+        StartService = { param([string]$Name) Start-Service -Name $Name -ErrorAction Stop }
+        # $null when the PC has no such task.
+        GetTask = {
+            param([string]$Path)
+            $task = Get-DebloaterTaskObject $Path
+            if (-not $task) { return $null }
+            return [pscustomobject]@{ Enabled = [bool]$task.Enabled }
+        }
+        SetTaskEnabled = {
+            param([string]$Path, [bool]$Enabled)
+            $task = Get-DebloaterTaskObject $Path
+            if (-not $task) { throw "Task not found: $Path" }
+            $task.Enabled = $Enabled
+        }
+        # $null when the firewall has no rule of that name. Active means it is switched
+        # on and blocks outbound traffic.
+        GetRule = {
+            param([string]$Name)
+            $rule = $null
+            try { $rule = (New-Object -ComObject HNetCfg.FwPolicy2).Rules.Item($Name) } catch { return $null }
+            if (-not $rule) { return $null }
+            return [pscustomobject]@{ Active = ([bool]$rule.Enabled -and [int]$rule.Action -eq 0 -and [int]$rule.Direction -eq 2) }
+        }
+        AddRule = {
+            param([string]$Name, [string]$Program, [string]$Service)
+            $rule = New-Object -ComObject HNetCfg.FWRule
+            $rule.Name = $Name
+            $rule.Description = 'Added by Windows Debloater. Revert in Windows Debloater removes it.'
+            $rule.Grouping = 'Windows Debloater'
+            $rule.ApplicationName = $Program
+            if ($Service) { $rule.serviceName = $Service }
+            $rule.Direction = 2          # outbound
+            $rule.Action = 0             # block
+            $rule.Profiles = 0x7FFFFFFF  # domain, private and public
+            $rule.Enabled = $true
+            (New-Object -ComObject HNetCfg.FwPolicy2).Rules.Add($rule)
+        }
+        RemoveRule = { param([string]$Name) (New-Object -ComObject HNetCfg.FwPolicy2).Rules.Remove($Name) }
+        TestFile = { param([string]$Path) return (Test-Path -LiteralPath ([Environment]::ExpandEnvironmentVariables($Path)) -PathType Leaf) }
+    }
+}
+
+$script:System = New-DebloaterRealSystem
+
+# Puts a pretended PC in the place of the real one, for the tests. Without an argument
+# the real one is back.
+function Set-DebloaterSystem {
+    param([hashtable]$System)
+    if ($System) { $script:System = $System } else { $script:System = New-DebloaterRealSystem }
+}
+
+# What is asked of the PC, by name, with nothing thrown: a part of Windows that cannot
+# be read is treated as not being there.
+function Get-DebloaterSystemInfo {
+    param([string]$What, [string]$Name)
+    try { return (& $script:System[$What] $Name) } catch { return $null }
+}
+
+# True when the thing a firewall rule is about is on this PC: the service, or the program.
+function Test-DebloaterFirewallTarget {
+    param($Rule)
+    if ($Rule.Service) { return ($null -ne (Get-DebloaterSystemInfo 'GetService' $Rule.Service)) }
+    return [bool](Get-DebloaterSystemInfo 'TestFile' $Rule.Program)
+}
+
+# A PC that gets Windows Insider builds. Those need the optional diagnostic data, so
+# the change that switches it off is not ticked there unasked.
+function Test-DebloaterInsiderPc {
+    $branch = Get-DebloaterRegValue 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\WindowsSelfHost\Applicability' 'BranchName'
+    return ($branch.Exists -and [bool]([string]$branch.Value).Trim())
+}
+
 # ================================================================ Detection
 
 function Get-DebloaterInstalledPackages {
@@ -862,6 +1071,25 @@ function Get-DebloaterState {
             $result = Test-DebloaterAction $action
             if ($result -eq 'todo') { $todo = $true; $relevant = $true }
             elseif ($result -eq 'done') { $relevant = $true }
+        }
+        # A service, a task or a program that this PC does not have says nothing.
+        foreach ($name in @($item.Services)) {
+            $info = Get-DebloaterSystemInfo 'GetService' $name
+            if (-not $info -or $info.Start -eq 'Other') { continue }
+            $relevant = $true
+            if ($info.Start -ne 'Disabled') { $todo = $true }
+        }
+        foreach ($path in @($item.Tasks)) {
+            $info = Get-DebloaterSystemInfo 'GetTask' $path
+            if (-not $info) { continue }
+            $relevant = $true
+            if ($info.Enabled) { $todo = $true }
+        }
+        foreach ($rule in @($item.Firewall)) {
+            if (-not (Test-DebloaterFirewallTarget $rule)) { continue }
+            $relevant = $true
+            $current = Get-DebloaterSystemInfo 'GetRule' $rule.Name
+            if (-not ($current -and $current.Active)) { $todo = $true }
         }
 
         $value = 'absent'
@@ -900,6 +1128,7 @@ function Invoke-DebloaterItem {
         $psPath = Resolve-DebloaterRegPath $entry.Path $sid
         $current = Get-DebloaterRegValue $psPath $entry.Name
         if ($current.Exists -and ("$($current.Value)" -eq "$($entry.Value)")) { continue }
+        if (-not $current.Exists -and $entry.AbsentOk) { continue }
         if ($DryRun) { $messages += (Get-DebloaterText 'msg.reg.would' $entry.Name, $entry.Value); continue }
         [void]$Journal.Add([pscustomobject]@{
             Kind = 'reg'; Item = $Item.Id; Path = $psPath; Name = $entry.Name
@@ -912,6 +1141,43 @@ function Invoke-DebloaterItem {
     if ($Scope -eq 'User') {
         foreach ($action in @($Item.Actions)) {
             $messages += @(Invoke-DebloaterAction $action $Item $DryRun $Journal)
+        }
+    }
+
+    if ($Scope -eq 'Admin') {
+        foreach ($name in @($Item.Services)) {
+            $info = Get-DebloaterSystemInfo 'GetService' $name
+            if (-not $info -or $info.Start -in 'Disabled', 'Other') { continue }
+            if ($DryRun) { $messages += (Get-DebloaterText 'msg.service.would' $name); continue }
+            [void]$Journal.Add([pscustomobject]@{
+                Kind = 'service'; Item = $Item.Id; Name = $name; Start = [string]$info.Start; Running = [bool]$info.Running
+            })
+            & $script:System.SetServiceStart $name 'Disabled'
+            # A service that will not stop now is still disabled, and stays down after a restart.
+            $stopped = $true
+            if ($info.Running) { try { & $script:System.StopService $name } catch { $stopped = $false } }
+            if ($stopped) { $messages += (Get-DebloaterText 'msg.service.stopped' $name) }
+            else { $messages += (Get-DebloaterText 'msg.service.disabled' $name) }
+        }
+        foreach ($path in @($Item.Tasks)) {
+            $info = Get-DebloaterSystemInfo 'GetTask' $path
+            if (-not $info -or -not $info.Enabled) { continue }
+            $task = Get-DebloaterTaskName $path
+            if ($DryRun) { $messages += (Get-DebloaterText 'msg.task.would' $task); continue }
+            [void]$Journal.Add([pscustomobject]@{ Kind = 'task'; Item = $Item.Id; Path = $path })
+            & $script:System.SetTaskEnabled $path $false
+            $messages += (Get-DebloaterText 'msg.task.disabled' $task)
+        }
+        foreach ($rule in @($Item.Firewall)) {
+            if (-not (Test-DebloaterFirewallTarget $rule)) { continue }
+            $current = Get-DebloaterSystemInfo 'GetRule' $rule.Name
+            if ($current -and $current.Active) { continue }
+            if ($DryRun) { $messages += (Get-DebloaterText 'msg.firewall.would' $rule.Name); continue }
+            # A rule of ours that somebody switched off is replaced by a fresh one.
+            if ($current) { & $script:System.RemoveRule $rule.Name }
+            [void]$Journal.Add([pscustomobject]@{ Kind = 'firewall'; Item = $Item.Id; Name = $rule.Name })
+            & $script:System.AddRule $rule.Name $rule.Program $rule.Service
+            $messages += (Get-DebloaterText 'msg.firewall.added' $rule.Name)
         }
     }
 
@@ -979,15 +1245,35 @@ function Undo-DebloaterEntry {
             Start-Process -FilePath $setup -ArgumentList '/silent' -Wait
             return (Get-DebloaterText 'msg.undo.onedrive')
         }
+        'service' {
+            # Back to how it started before, and running again if it was running then.
+            $name = [string]$Entry.Name
+            if (-not (Get-DebloaterSystemInfo 'GetService' $name)) { return (Get-DebloaterText 'msg.undo.skipped') }
+            & $script:System.SetServiceStart $name ([string]$Entry.Start)
+            if ([bool]$Entry.Running) { try { & $script:System.StartService $name } catch {} }
+            return (Get-DebloaterText 'msg.undo.service' $name)
+        }
+        'task' {
+            $path = [string]$Entry.Path
+            if (-not (Get-DebloaterSystemInfo 'GetTask' $path)) { return (Get-DebloaterText 'msg.undo.skipped') }
+            & $script:System.SetTaskEnabled $path $true
+            return (Get-DebloaterText 'msg.undo.task' (Get-DebloaterTaskName $path))
+        }
+        'firewall' {
+            $name = [string]$Entry.Name
+            if (Get-DebloaterSystemInfo 'GetRule' $name) { & $script:System.RemoveRule $name }
+            return (Get-DebloaterText 'msg.undo.firewall' $name)
+        }
     }
     return $null
 }
 
 # What Revert can put back: a setting, a startup entry, the desktop picture, an app,
-# OneDrive itself. A record of where OneDrive's folders used to point is only a record.
+# OneDrive itself, a service, a scheduled task, a firewall rule. A record of where
+# OneDrive's folders used to point is only a record.
 function Test-DebloaterEntryUndoable {
     param($Entry)
-    return ([string]$Entry.Kind -in 'reg', 'run', 'wallpaper', 'app', 'onedrive-app')
+    return ([string]$Entry.Kind -in 'reg', 'run', 'wallpaper', 'app', 'onedrive-app', 'service', 'task', 'firewall')
 }
 
 # The same, sorted into what the question before a revert tells apart.
@@ -996,7 +1282,7 @@ function Get-DebloaterEntryGroup {
     switch ([string]$Entry.Kind) {
         'app' { return 'apps' }
         'onedrive-app' { return 'onedrive' }
-        { $_ -in 'reg', 'run', 'wallpaper' } { return 'settings' }
+        { $_ -in 'reg', 'run', 'wallpaper', 'service', 'task', 'firewall' } { return 'settings' }
     }
     return ''
 }

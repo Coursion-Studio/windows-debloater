@@ -32,13 +32,14 @@ $script:Pages = @(
     @{ Id = 'home';     Glyph = 0xEA99; Groups = @(); File = 'overview' },
     @{ Id = 'apps';     Glyph = 0xE71D; Groups = @('remove', 'optional', 'gaming'); File = 'apps' },
     @{ Id = 'ads';      Glyph = 0xE789; Groups = @('promoted', 'start', 'tips', 'privacy'); File = 'ads' },
+    @{ Id = 'privacy';  Glyph = 0xEA18; Groups = @('settings', 'senders', 'firewall'); File = 'privacy' },
     @{ Id = 'edge';     Glyph = 0xE774; Groups = @('edge', 'widgets'); File = 'edge' },
     @{ Id = 'look';     Glyph = 0xE771; Groups = @('lock', 'desktop'); File = 'look' },
     @{ Id = 'onedrive'; Glyph = 0xE753; Groups = @('onedrive'); File = 'onedrive' },
     @{ Id = 'history';  Glyph = 0xE81C; Groups = @(); File = 'history' },
     @{ Id = 'settings'; Glyph = 0xE713; Groups = @(); File = 'settings' }
 )
-$script:CategoryIds = @('apps', 'ads', 'edge', 'look', 'onedrive')
+$script:CategoryIds = @('apps', 'ads', 'privacy', 'edge', 'look', 'onedrive')
 $script:ViewNames = @('ViewLoading', 'ViewHome', 'ViewList', 'ViewProgress', 'ViewResult', 'ViewHistory', 'ViewSettings')
 $script:RepoUrl = 'https://github.com/Coursion-Studio/windows-debloater'
 
@@ -566,17 +567,23 @@ function TN {
 # the same as one that was never there. A demo keeps its own made-up record instead.
 function Update-RunRecord {
     $script:AppliedIds = @{}
+    # When each item was last put in place by a run that has not been reverted. An item
+    # that is to do again after that was switched back on by Windows or by hand.
+    $script:AppliedWhen = @{}
     if ($script:Demo) {
         foreach ($id in @($script:DemoDone.Keys)) { $script:AppliedIds[$id] = $true }
         return
     }
     $script:LastApplied = $null
+    # The newest run comes first.
     foreach ($run in @(Get-DebloaterRuns)) {
         if ($run.DryRun -or @($run.Done).Count -eq 0) { continue }
         foreach ($id in @($run.Done)) { $script:AppliedIds[[string]$id] = $true }
-        if ($script:LastApplied -or $run.Undone) { continue }
+        if ($run.Undone) { continue }
         $when = $null
         try { $when = [datetime]::ParseExact($run.Created, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) } catch {}
+        if ($when) { foreach ($id in @($run.Done)) { if (-not $script:AppliedWhen.ContainsKey([string]$id)) { $script:AppliedWhen[[string]$id] = $when } } }
+        if ($script:LastApplied) { continue }
         $script:LastApplied = @{ When = $when; Done = @($run.Done); Dir = $run.Dir; Undoable = ($run.UndoableUser + $run.UndoableAdmin); Session = $false }
     }
 }
@@ -632,8 +639,57 @@ function New-ItemVm {
     $vm.RecommendedText = T 'badge.recommended'
     $vm.DetailsLabel = T 'item.details'
     $vm.StateText = T 'state.done'
+    $vm.Hint = Get-DebloaterItemKey $Item
+    # A setting this tool switched off that is to do again: Windows, or somebody, has
+    # switched it back on. Apps and pictures are left out: there it is a choice.
+    $when = $script:AppliedWhen[$Item.Id]
+    $plain = ((@($Item.Packages).Count + @($Item.Actions).Count) -eq 0)
+    if ($when -and $plain -and $script:State[$Item.Id].State -eq 'todo') {
+        $vm.Flag = T 'flag.backon'
+        $vm.FlagTip = T 'flag.backon.tip' ($when.ToString('d MMMM yyyy', (Get-UiCulture)))
+    } elseif ($Item.Insider -and $script:InsiderPc) {
+        $vm.Flag = T 'flag.insider'
+        $vm.FlagTip = T 'flag.insider.tip'
+    }
     $vm.SetSelectedQuietly([bool]$script:Selected[$Item.Id])
     return $vm
+}
+
+# A row that holds several changes. It is filled with them one by one and then finished
+# with Complete-RowVm, which gives it what follows from them.
+function New-RowVm {
+    param([string]$Row)
+    $vm = New-Object Debloater.Ui.ItemVm
+    $vm.Id = $Row
+    $vm.Title = Get-DebloaterRowTitle $Row
+    $vm.Description = Get-DebloaterRowDescription $Row
+    $vm.AdminText = T 'badge.admin'
+    $vm.RecommendedText = T 'badge.recommended'
+    $vm.DetailsLabel = T 'item.details'
+    $vm.PartsSomeFormat = T 'row.parts.some'
+    return $vm
+}
+
+function Complete-RowVm {
+    param($Vm)
+    $parts = @($Vm.Parts)
+    $Vm.PartsLabel = TN 'row.parts' $parts.Count
+    $Vm.NeedsAdmin = (@($parts | Where-Object { $_.NeedsAdmin }).Count -gt 0)
+    $Vm.Recommended = (@($parts | Where-Object { -not $_.Recommended }).Count -eq 0)
+    # One of them is back on: the row says so without being opened.
+    $back = @($parts | Where-Object { $_.Flag -eq (T 'flag.backon') }) | Select-Object -First 1
+    if ($back) { $Vm.Flag = $back.Flag; $Vm.FlagTip = $back.FlagTip }
+}
+
+# Fills in the line under a group's label from one text. A part between two asterisks
+# is the part that stands out.
+function Set-GroupNote {
+    param($Group, [string]$Key)
+    if (-not (Test-DebloaterText $Key)) { return }
+    $pieces = @((T $Key) -split '\*', 3)
+    $Group.Note = $pieces[0]
+    if ($pieces.Count -gt 1) { $Group.NoteStrong = $pieces[1] }
+    if ($pieces.Count -gt 2) { $Group.NoteTail = $pieces[2] }
 }
 
 # ================================================================ Top bar
@@ -878,11 +934,32 @@ function Build-List {
         $pageTodo += $items.Count
         $group = New-Object Debloater.Ui.GroupVm
         $group.Title = Format-Caps (T ('group.' + $id + '.' + $groupId))
+        Set-GroupNote $group ('group.' + $id + '.' + $groupId + '.note')
+        # Changes that share a row are gathered under it, in the place of the first of them.
+        $rows = @{}
         foreach ($item in $items) {
             $vm = New-ItemVm $item
+            if ($item.Row) {
+                if (-not $rows.ContainsKey($item.Row)) {
+                    $rows[$item.Row] = New-RowVm $item.Row
+                    $group.Items.Add($rows[$item.Row])
+                }
+                $rows[$item.Row].AddPart($vm)
+                continue
+            }
             if ($filter -and ($vm.Title + ' ' + $vm.Description).IndexOf($filter, [StringComparison]::CurrentCultureIgnoreCase) -lt 0) { continue }
             $script:PageVms[$item.Id] = $vm
             $group.Items.Add($vm)
+        }
+        foreach ($row in @($rows.Values)) {
+            Complete-RowVm $row
+            # A search looks at the row and at everything in it, and shows the row whole.
+            $text = $row.Title + ' ' + $row.Description + ' ' + (@($row.Parts | ForEach-Object { $_.Title + ' ' + $_.Hint }) -join ' ')
+            if ($filter -and $text.IndexOf($filter, [StringComparison]::CurrentCultureIgnoreCase) -lt 0) {
+                [void]$group.Items.Remove($row)
+                continue
+            }
+            foreach ($part in @($row.Parts)) { $script:PageVms[$part.Id] = $part }
         }
         if ($group.Items.Count -eq 0) { continue }
         $group.CountText = [string]$group.Items.Count
@@ -1108,6 +1185,8 @@ function Show-Confirm {
     $fine += T 'confirm.fine.backup'
     if ($anyAdmin) { $fine += T 'confirm.fine.admin' }
     if (@($selected | Where-Object { $_.Id -eq 'onedrive.remove' }).Count -gt 0) { $fine += T 'confirm.fine.onedrive' }
+    # The one change Revert cannot fully put back: Windows deletes what Recall had saved.
+    if (@($selected | Where-Object { $_.Id -eq 'privacy.recall' }).Count -gt 0) { $fine += T 'confirm.fine.recall' }
     $ui.ConfirmFine.Text = $fine -join ' '
 
     $ui.BtnConfirmCancel.Content = T 'btn.cancel'
@@ -3137,10 +3216,54 @@ function Invoke-DebloaterSelfTest {
         if ($ui.SelectionRow.Visibility -eq 'Visible') { Test-VisualStates $ui.BtnSelection ($common + 'Disabled' + 'Normal') }
 
         # Every area, opened from its row.
-        foreach ($page in 'apps', 'ads', 'edge', 'look', 'onedrive') {
+        foreach ($page in 'apps', 'ads', 'privacy', 'edge', 'look', 'onedrive') {
             Select-TestNav $page
             Save-DebloaterScreenshot (Join-Path $dir ('page-' + $page + '.png'))
         }
+
+        # A row that holds several changes: its tick stands for all of them, opening it
+        # shows them, and each can be unticked on its own.
+        Select-TestNav 'privacy'
+        # The fullest row of the first group, so that it is in view from the top of the page.
+        $holderVm = @(@($ui.ListGroups.Items)[0].Items | Where-Object { $_.Parts.Count -gt 1 } | Sort-Object { $_.Parts.Count } -Descending) | Select-Object -First 1
+        if (-not $holderVm) { throw 'The Privacy page has no row that holds several changes.' }
+        $holder = @(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $holderVm.Id }) | Select-Object -First 1
+        if (-not $holder) { throw 'A row that holds several changes is not on the page.' }
+        $partIds = @($holderVm.Parts | ForEach-Object { $_.Id })
+        $wasTicked = @($partIds | Where-Object { $script:Selected[$_] })
+        $holder.IsChecked = $false
+        Invoke-UiIdle
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne 0) { throw 'Unticking a row left some of its changes ticked.' }
+        $holder.IsChecked = $true
+        Invoke-UiIdle
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne $partIds.Count) { throw 'Ticking a row did not tick all of its changes.' }
+        if ($holderVm.ToggleLabel -ne $holderVm.PartsLabel) { throw 'A fully ticked row does not say how many changes it holds.' }
+        $opener = @(Find-Visuals $holder ([Windows.Controls.Primitives.ToggleButton]))[0]
+        $opener.IsChecked = $true
+        Invoke-UiIdle
+        $ui.ListGroups.UpdateLayout()
+        $partBox = @(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $partIds[0] }) | Select-Object -First 1
+        if (-not $partBox) { throw 'Opening a row did not show the changes it holds.' }
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne $partIds.Count) { throw 'Opening a row changed its ticks.' }
+        $partBox.IsChecked = $false
+        Invoke-UiIdle
+        if ($script:Selected[$partIds[0]]) { throw 'Unticking one change inside a row did not untick it.' }
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne ($partIds.Count - 1)) { throw 'Unticking one change inside a row changed the others.' }
+        if ($null -ne $holder.IsChecked) { throw 'A row with one change unticked does not show the in-between tick.' }
+        if ($holderVm.ToggleLabel -eq $holderVm.PartsLabel) { throw 'A row with one change unticked does not say how many are ticked.' }
+        Test-VisualStates $holder ($common + 'Checked' + 'Unchecked' + 'Indeterminate')
+        Test-VisualStates $partBox ($common + 'Checked' + 'Unchecked')
+        Save-DebloaterScreenshot (Join-Path $dir 'parts.png')
+        # Search finds a row by one of the changes inside it.
+        $ui.SearchBox.Text = [string]$holderVm.Parts[1].Hint
+        Invoke-UiIdle
+        if (@(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $holderVm.Id }).Count -ne 1) { throw 'Search did not find a row by a change inside it.' }
+        $ui.SearchBox.Text = ''
+        Invoke-UiIdle
+        # Back to how the page was.
+        Set-ItemsSelected @($partIds | ForEach-Object { $script:ById[$_] }) $false
+        Set-ItemsSelected @($wasTicked | ForEach-Object { $script:ById[$_] }) $true
+
         Select-TestNav 'apps'
 
         $rows = @(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]))
@@ -3361,6 +3484,11 @@ function Show-DebloaterWindow {
     $script:DryRun = ([bool]$DryRun -or [bool]$SelfTestDir)
     $script:Demo = [bool]$Demo
     $script:Catalog = @(Get-DebloaterCatalog)
+    # A PC that gets Windows Insider builds needs the optional diagnostic data. There the
+    # change that switches it off says so, and is left for the person to tick.
+    $script:InsiderPc = $false
+    if (-not $script:Demo) { try { $script:InsiderPc = [bool](Test-DebloaterInsiderPc) } catch {} }
+    if ($script:InsiderPc) { foreach ($item in $script:Catalog) { if ($item.Insider) { $item.Recommended = $false } } }
     $script:ById = @{}
     foreach ($item in $script:Catalog) { $script:ById[$item.Id] = $item }
     $script:State = @{}
@@ -3384,6 +3512,7 @@ function Show-DebloaterWindow {
     $script:LastRunDir = $null
     $script:LastApplied = $null
     $script:AppliedIds = @{}
+    $script:AppliedWhen = @{}
     $script:DemoDone = @{}
     $script:Lanes = New-Collection
     $script:LaneByItem = @{}
@@ -3518,8 +3647,13 @@ function Show-DebloaterWindow {
     $script:SelectionHandler = [EventHandler] {
         param($s, $e)
         Invoke-Guarded {
-            if ($s.IsSelected) { $script:Selected[$s.Id] = $true; $script:Wanted[$s.Id] = $true }
-            else { $script:Selected.Remove($s.Id); $script:Wanted.Remove($s.Id) }
+            # A row that holds several changes speaks for all of them.
+            $changed = @($s)
+            if ($s.HasParts) { $changed = @($s.Parts) }
+            foreach ($vm in $changed) {
+                if ($vm.IsSelected) { $script:Selected[$vm.Id] = $true; $script:Wanted[$vm.Id] = $true }
+                else { $script:Selected.Remove($vm.Id); $script:Wanted.Remove($vm.Id) }
+            }
             Update-Choice
             $script:ChoiceDirty = $true
             Update-Bars
