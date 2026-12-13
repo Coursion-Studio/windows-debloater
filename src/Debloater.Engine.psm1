@@ -479,6 +479,14 @@ function Get-DebloaterRowDescription {
     return ''
 }
 
+# A few words for what ticking a row comes to, such as "Required only".
+function Get-DebloaterRowOutcome {
+    param([string]$Row)
+    $key = 'row.' + $Row + '.out'
+    if (Test-DebloaterText $key) { return (Get-DebloaterText $key) }
+    return ''
+}
+
 function Test-DebloaterItemNeedsAdmin {
     param($Item)
     if ((@($Item.Services).Count + @($Item.Tasks).Count + @($Item.Firewall).Count) -gt 0) { return $true }

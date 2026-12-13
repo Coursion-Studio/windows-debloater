@@ -157,13 +157,13 @@
       ]
     },
     {
-      "id": "privacy.recall", "page": "privacy", "group": "settings", "recommended": false,
+      "id": "privacy.recall", "page": "privacy", "group": "settings", "row": "privacy.snapshots", "recommended": false,
       "registry": [
         { "path": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "DisableAIDataAnalysis", "value": 1 }
       ]
     },
     {
-      "id": "privacy.error-reports", "page": "privacy", "group": "settings", "recommended": false,
+      "id": "privacy.error-reports", "page": "privacy", "group": "settings", "row": "privacy.errors", "recommended": false,
       "registry": [
         { "path": "HKLM\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting", "name": "Disabled", "value": 1 }
       ]
@@ -182,7 +182,7 @@
     },
 
     {
-      "id": "privacy.service.diagtrack", "page": "privacy", "group": "senders", "recommended": false,
+      "id": "privacy.service.diagtrack", "page": "privacy", "group": "senders", "row": "privacy.telemetry", "recommended": false,
       "services": ["DiagTrack"]
     },
     {

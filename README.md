@@ -104,7 +104,7 @@ No promises about speed, memory or disk space: none of that has been measured. W
 | ✅ **You confirm first** | A short summary says what will happen. Nothing changes until you press **Debloat now**. |
 | 📋 **Saved selections** | Save what you ticked under a name, switch between selections on the overview, and take one to another PC as a small file. |
 | ↩️ **Revert** | Undo a whole run: settings go back to the values they had, services and scheduled tasks are switched back on, firewall rules are removed, the apps it removed come back, and OneDrive is installed again. |
-| 🕵️ **Privacy in three levels** | Settings first, then the service and the tasks that send, then Windows' own firewall. The two deeper levels are never ticked for you. A row that holds several changes opens, and each one has a tick of its own. |
+| 🕵️ **Privacy in three levels** | Settings first, then the service and the tasks that send, then Windows' own firewall. The two deeper levels are never ticked for you. Each category is a tile that says what ticking it does; its arrow opens the single changes, each with a tick of its own. |
 | 🔍 **Nothing hidden** | Every item says what it changes: the exact app package, registry value, service, scheduled task or firewall rule. The complete list is in [docs/changes.md](docs/changes.md), and the code is all here. |
 | 📦 **Only what is there** | It looks at your PC first and lists only the apps and settings it actually finds. |
 | 🛡️ **Careful with OneDrive** | Online-only files are downloaded first, your folders are copied back, and nothing is deleted. Work and school accounts are left alone. |
@@ -125,10 +125,11 @@ A row opens its area, where you choose exactly what is ticked. Before anything h
   <img src="docs/img/confirm.png" width="49%" alt="The summary to confirm before anything changes">
 </p>
 
-On the Privacy page a row can hold several changes. Its tick stands for all of them; open it to tick them one by one.
+The Privacy area is a page of tiles, one for each kind of thing Windows sends. A tile's tick stands for every change behind it; its arrow opens them, to tick one by one.
 
 <p align="center">
-  <img src="docs/img/privacy.png" width="100%" alt="The Privacy page: a row opened to its two changes, one of them unticked">
+  <img src="docs/img/privacy.png" width="49%" alt="The Privacy page: ten tiles in three levels, four of them ticked">
+  <img src="docs/img/privacy-detail.png" width="49%" alt="One tile opened: its four changes, each with a tick of its own">
 </p>
 
 The **Selection** box on the overview names what is ticked and lists every selection: the recommended changes, everything, and the ones you saved. A selection saved on another PC is shown before it is used, with what fits this one.

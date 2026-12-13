@@ -164,14 +164,14 @@ Where several changes share one row in the tool, the row is named first and its 
 
 ### Switched off in Windows
 
-- Send only the required diagnostic data
+- Diagnostic data
   - **No optional diagnostic data** (recommended, **admin**)
     - sets `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection\AllowTelemetry` to `1`
     - sets `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection\MaxTelemetryAllowed` to `1`
     - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Diagnostics\DiagTrack\ShowedToastAtLevel` to `1`
   - **No feedback questions from Windows** (recommended)
     - sets `HKCU\Software\Microsoft\Siuf\Rules\NumberOfSIUFInPeriod` to `0`
-- Keep typing, handwriting and speech on this PC
+- Typing and speech
   - **Don't send typing and handwriting samples** (recommended)
     - sets `HKCU\Software\Microsoft\Input\TIPC\Enabled` to `0`
   - **No personal dictionary from what I type** (recommended)
@@ -181,7 +181,7 @@ Where several changes share one row in the tool, the row is named first and its 
     - sets `HKCU\Software\Microsoft\Personalization\Settings\AcceptedPrivacyPolicy` to `0`
   - **Turn off online speech recognition** (recommended)
     - sets `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy\HasAccepted` to `0`
-- No activity or search history
+- Activity and search
   - **No activity history** (recommended, **admin**)
     - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\PublishUserActivities` to `0`
     - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\UploadUserActivities` to `0`
@@ -193,18 +193,20 @@ Where several changes share one row in the tool, the row is named first and its 
   - **Don't search my Microsoft account from the taskbar** (recommended)
     - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsMSACloudSearchEnabled` to `0`
     - sets `HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsAADCloudSearchEnabled` to `0`
-- Stop Edge sending browsing data to Microsoft
+- Edge
   - **No diagnostic data from Edge** (recommended, **admin**)
     - sets `HKLM\SOFTWARE\Policies\Microsoft\Edge\DiagnosticData` to `0`
   - **Don't use my browsing for ads and news** (recommended, **admin**)
     - sets `HKLM\SOFTWARE\Policies\Microsoft\Edge\PersonalizationReportingEnabled` to `0`
   - **No feedback prompts in Edge** (recommended, **admin**)
     - sets `HKLM\SOFTWARE\Policies\Microsoft\Edge\UserFeedbackAllowed` to `0`
-- **Turn off Recall snapshots** (**admin**)
-  - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableAIDataAnalysis` to `1`
-- **Don't send error reports** (**admin**)
-  - sets `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Disabled` to `1`
-- Turn off location
+- Recall
+  - **Turn off Recall snapshots** (**admin**)
+    - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableAIDataAnalysis` to `1`
+- Error reports
+  - **Don't send error reports** (**admin**)
+    - sets `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Disabled` to `1`
+- Location
   - **No location for Windows and apps** (**admin**)
     - sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors\DisableLocation` to `1`
   - **Turn off Find my device** (**admin**)
@@ -212,9 +214,10 @@ Where several changes share one row in the tool, the row is named first and its 
 
 ### Stop the senders
 
-- **Stop the telemetry service** (**admin**)
-  - stops the service `DiagTrack` and sets it to Disabled
-- Stop the collector tasks
+- Telemetry service
+  - **Stop the telemetry service** (**admin**)
+    - stops the service `DiagTrack` and sets it to Disabled
+- Collector tasks
   - **No app compatibility scan** (**admin**)
     - disables the scheduled task `\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser`
     - disables the scheduled task `\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser Exp`
@@ -234,7 +237,7 @@ Where several changes share one row in the tool, the row is named first and its 
 
 ### Block in the firewall
 
-- Block the senders
+- Firewall rules
   - **Block the telemetry service** (**admin**)
     - adds the outbound block rule `Windows Debloater: DiagTrack` to Windows Firewall, for the service `DiagTrack`
   - **Block error reporting** (**admin**)

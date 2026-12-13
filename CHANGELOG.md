@@ -8,7 +8,7 @@ Privacy, in three levels.
 - **Your call, on the same page:** Recall snapshots, error reports, location and Find my device. Each says what its catch is.
 - **Stop the senders.** The telemetry service can be stopped and disabled, and the scheduled tasks that collect data about your apps, devices and crashes can be switched off one by one. A big Windows update can switch them back on; the tool then lists them again, marked **Back on**.
 - **Block in the firewall.** Outbound block rules in Windows' own firewall for the telemetry service and for error reporting. They are tied to the service and the programs, never to address lists.
-- **Rows that open.** A row can hold several changes. Its tick stands for all of them; open it and each has a tick of its own, with the setting, service or task it is about beside it.
+- **A page of tiles.** Each kind of thing Windows sends is a tile with a picture, a short name and a line that says what ticking it does. A tile's tick stands for every change behind it; its arrow opens them, each with a tick of its own and the setting, service or task it is about beside it.
 - **Revert** knows the new kinds: a service starts again the way it did, a task is enabled again, a firewall rule is removed. One thing cannot come back, the snapshots Windows deletes when Recall is turned off, and the tool says so before you confirm.
 - On a PC in the Windows Insider Program the diagnostic data change is not ticked unasked, because preview builds need the optional data.
 - Left out on purpose: blocking by address list or hosts file, and anything that would stop Windows Update, the Store, Defender or sign-in.

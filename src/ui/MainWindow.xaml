@@ -1295,36 +1295,285 @@
     </Style>
 
     <DataTemplate x:Key="PartTemplate">
-      <CheckBox Style="{StaticResource PartRow}" IsChecked="{Binding IsSelected, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}">
-        <DockPanel>
+      <Grid>
+        <CheckBox x:Name="Todo" Style="{StaticResource PartRow}" IsChecked="{Binding IsSelected, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding Hint}" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                       Foreground="{DynamicResource Text4}" VerticalAlignment="Center" Margin="14,0,0,0" ToolTip="{Binding Details}"/>
+            <Border DockPanel.Dock="Right" Style="{StaticResource Chip}" Background="{DynamicResource CautionBg}" BorderBrush="{DynamicResource CautionLine}"
+                    Margin="12,0,0,0" Visibility="{Binding HasFlag, Converter={StaticResource BoolVis}}" ToolTip="{Binding FlagTip}">
+              <TextBlock Text="{Binding Flag}" FontSize="11" Foreground="{DynamicResource CautionFg}"/>
+            </Border>
+            <TextBlock x:Name="PartTitle" Text="{Binding Title}" FontSize="13" Foreground="{DynamicResource Text}" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+        </CheckBox>
+        <!-- In place already: a green tick where the box would be, and nothing to press. -->
+        <DockPanel x:Name="Done" Margin="12,7,13,7" Visibility="Collapsed">
           <TextBlock DockPanel.Dock="Right" Text="{Binding Hint}" FontFamily="Cascadia Mono, Consolas" FontSize="11"
                      Foreground="{DynamicResource Text4}" VerticalAlignment="Center" Margin="14,0,0,0" ToolTip="{Binding Details}"/>
-          <Border DockPanel.Dock="Right" Style="{StaticResource Chip}" Background="{DynamicResource CautionBg}" BorderBrush="{DynamicResource CautionLine}"
-                  Margin="12,0,0,0" Visibility="{Binding HasFlag, Converter={StaticResource BoolVis}}" ToolTip="{Binding FlagTip}">
-            <TextBlock Text="{Binding Flag}" FontSize="11" Foreground="{DynamicResource CautionFg}"/>
+          <Border DockPanel.Dock="Right" Style="{StaticResource Chip}" Background="{DynamicResource SuccessBg}" BorderBrush="{DynamicResource SuccessLine}"
+                  Margin="12,0,0,0">
+            <TextBlock Text="{Binding StateText}" FontSize="11" Foreground="{DynamicResource SuccessFg}"/>
           </Border>
-          <TextBlock x:Name="PartTitle" Text="{Binding Title}" FontSize="13" Foreground="{DynamicResource Text}" VerticalAlignment="Center"
-                     TextTrimming="CharacterEllipsis"/>
+          <TextBlock DockPanel.Dock="Left" Style="{StaticResource Icon}" Text="&#xE73E;" FontSize="11" Width="16" TextAlignment="Center"
+                     Foreground="{DynamicResource SuccessFg}" Margin="0,0,12,0"/>
+          <TextBlock Text="{Binding Title}" FontSize="13" Foreground="{DynamicResource Text2}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
-      </CheckBox>
+      </Grid>
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding IsSelected}" Value="False">
           <Setter TargetName="PartTitle" Property="Foreground" Value="{DynamicResource Text2}"/>
         </DataTrigger>
+        <DataTrigger Binding="{Binding IsDone}" Value="True">
+          <Setter TargetName="Todo" Property="Visibility" Value="Collapsed"/>
+          <Setter TargetName="Done" Property="Visibility" Value="Visible"/>
+        </DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
 
-    <!-- A row of an area. Its tick stands for the one change it is, or for all the changes
-         it holds. The line under the title opens it: to what it changes, or to those
-         changes, each with a tick of its own. They sit under the row and not inside it,
-         so that a click between two of them does not tick the whole row. -->
+    <!-- ============================================================ Tiles -->
+
+    <!-- The small arrow in the corner of a tile. It opens the tile's changes. -->
+    <Style x:Key="TileOpen" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Width" Value="26"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid Background="Transparent">
+              <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup x:Name="CommonStates">
+                  <VisualStateGroup.Transitions>
+                    <VisualTransition GeneratedDuration="0:0:0.13"/>
+                  </VisualStateGroup.Transitions>
+                  <VisualState x:Name="Normal"/>
+                  <VisualState x:Name="MouseOver">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                  <VisualState x:Name="Pressed">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="0.6" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                  <VisualState x:Name="Disabled"/>
+                </VisualStateGroup>
+              </VisualStateManager.VisualStateGroups>
+              <Border x:Name="Hover" CornerRadius="7" Background="{DynamicResource Chip2}" Opacity="0"/>
+              <TextBlock x:Name="Arrow" Style="{StaticResource Icon}" Text="&#xE76C;" FontSize="9" Foreground="{DynamicResource Text4}"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Arrow" Property="Foreground" Value="{DynamicResource Text}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- A category as a tile: its picture, its name, and a line that says what ticking it
+         comes to. A press anywhere ticks it, and a ticked tile takes the accent, so the
+         page reads as a picture of what will happen. With only some of its changes
+         ticked it shows the in-between tick. -->
+    <Style x:Key="Tile" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid x:Name="Lift" Background="Transparent">
+              <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup x:Name="CommonStates">
+                  <VisualStateGroup.Transitions>
+                    <VisualTransition GeneratedDuration="0:0:0.13"/>
+                  </VisualStateGroup.Transitions>
+                  <VisualState x:Name="Normal"/>
+                  <VisualState x:Name="MouseOver">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                  <VisualState x:Name="Pressed">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="0.55" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                  <VisualState x:Name="Disabled"/>
+                </VisualStateGroup>
+                <VisualStateGroup x:Name="CheckStates">
+                  <VisualStateGroup.Transitions>
+                    <VisualTransition GeneratedDuration="0:0:0.2">
+                      <VisualTransition.GeneratedEasingFunction>
+                        <QuinticEase EasingMode="EaseOut"/>
+                      </VisualTransition.GeneratedEasingFunction>
+                    </VisualTransition>
+                  </VisualStateGroup.Transitions>
+                  <VisualState x:Name="Unchecked"/>
+                  <VisualState x:Name="Indeterminate">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="OnFill" Storyboard.TargetProperty="Opacity" To="0.28" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="OnLine" Storyboard.TargetProperty="Opacity" To="0.65" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="Box" Storyboard.TargetProperty="Opacity" To="0" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxSome" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="Dash" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                  <VisualState x:Name="Checked">
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="OnFill" Storyboard.TargetProperty="Opacity" To="0.55" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="OnLine" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="Box" Storyboard.TargetProperty="Opacity" To="0" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxFill" Storyboard.TargetProperty="Opacity" To="1" Duration="0"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxFill" To="1" Duration="0"
+                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"/>
+                      <DoubleAnimation Storyboard.TargetName="BoxFill" To="1" Duration="0"
+                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"/>
+                      <DoubleAnimation Storyboard.TargetName="Tick" Storyboard.TargetProperty="StrokeDashOffset" To="0" Duration="0"/>
+                    </Storyboard>
+                  </VisualState>
+                </VisualStateGroup>
+              </VisualStateManager.VisualStateGroups>
+              <Border CornerRadius="12" Background="{DynamicResource CardFill}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1"/>
+              <Border x:Name="OnFill" CornerRadius="12" Background="{DynamicResource Wash}" Opacity="0"/>
+              <Border x:Name="OnLine" CornerRadius="12" BorderBrush="{DynamicResource Line}" BorderThickness="1" Opacity="0"/>
+              <Border x:Name="Hover" CornerRadius="12" Background="{DynamicResource ChipFill}" Opacity="0"/>
+              <Grid Margin="13,11,13,11">
+                <Image x:Name="Picture" Source="{Binding Icon}" Width="40" Height="40" HorizontalAlignment="Left" VerticalAlignment="Top"
+                       Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <Grid Width="20" Height="20" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,0,0">
+                  <Border x:Name="Box" CornerRadius="6" BorderThickness="1.5" BorderBrush="{DynamicResource BoxBorder}" Background="Transparent"/>
+                  <Border x:Name="BoxSome" CornerRadius="6" BorderThickness="1.5" BorderBrush="{DynamicResource Line}" Background="{DynamicResource Wash}" Opacity="0"/>
+                  <Rectangle x:Name="Dash" Width="9" Height="2" RadiusX="1" RadiusY="1" Fill="{DynamicResource AccentText}" Opacity="0"/>
+                  <Border x:Name="BoxFill" CornerRadius="6" Background="{DynamicResource AccentFill}" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                    <Border.RenderTransform>
+                      <ScaleTransform ScaleX="0.5" ScaleY="0.5"/>
+                    </Border.RenderTransform>
+                  </Border>
+                  <Path x:Name="Tick" Data="M 5,10.4 L 8.6,13.8 L 15,6.6" Stroke="{DynamicResource OnAccent}" StrokeThickness="2.1"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                        StrokeDashCap="Round" StrokeDashArray="9 9" StrokeDashOffset="9.6"/>
+                </Grid>
+                <StackPanel VerticalAlignment="Bottom" Margin="2,0,24,0">
+                  <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="Status" Text="{Binding StatusText}" FontSize="12" Foreground="{DynamicResource Text4}" Margin="0,2,0,0"
+                             TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Button Tag="open" Style="{StaticResource TileOpen}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-6,-5"
+                        ToolTip="{Binding OpenTip}" AutomationProperties.Name="{Binding OpenTip}"/>
+              </Grid>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource AccentText}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="{x:Null}">
+                <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource Text2}"/>
+              </Trigger>
+              <!-- A tile that is not ticked steps back a little. -->
+              <Trigger Property="IsChecked" Value="False">
+                <Setter TargetName="Picture" Property="Opacity" Value="0.8"/>
+              </Trigger>
+              <DataTrigger Binding="{Binding HasFlag}" Value="True">
+                <Setter TargetName="Status" Property="Foreground" Value="{DynamicResource CautionFg}"/>
+              </DataTrigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <DataTemplate x:Key="TileTemplate">
+      <Grid Margin="6" Height="106">
+        <CheckBox x:Name="Todo" Style="{StaticResource Tile}" IsChecked="{Binding Check, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}"/>
+        <!-- Everything in it is in place already: a green tick, and nothing to press but the arrow. -->
+        <Grid x:Name="Done" Visibility="Collapsed">
+          <Border CornerRadius="12" Background="{DynamicResource CardFill}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1"/>
+          <Grid Margin="13,11,13,11">
+            <Image Source="{Binding Icon}" Width="40" Height="40" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality"/>
+            <Border Width="20" Height="20" CornerRadius="10" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,0,0"
+                    Background="{DynamicResource SuccessBg}" BorderBrush="{DynamicResource SuccessLine}" BorderThickness="1">
+              <TextBlock Style="{StaticResource Icon}" Text="&#xE73E;" FontSize="10" Foreground="{DynamicResource SuccessFg}"/>
+            </Border>
+            <StackPanel VerticalAlignment="Bottom" Margin="2,0,24,0">
+              <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Text}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="{Binding StatusText}" FontSize="12" Foreground="{DynamicResource SuccessFg}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <Button Tag="open" Style="{StaticResource TileOpen}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-6,-5"
+                    ToolTip="{Binding OpenTip}" AutomationProperties.Name="{Binding OpenTip}"/>
+          </Grid>
+        </Grid>
+      </Grid>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding IsDone}" Value="True">
+          <Setter TargetName="Todo" Property="Visibility" Value="Collapsed"/>
+          <Setter TargetName="Done" Property="Visibility" Value="Visible"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- One level of a page of tiles: dots for how deep it goes, its label, then its
+         tiles four to a row. What the catch of the level is stands beside the tiles when
+         the row has room left, and above them when it has not. -->
+    <DataTemplate x:Key="TileGroupTemplate">
+      <StackPanel Margin="0,0,0,4">
+        <StackPanel Orientation="Horizontal" Margin="4,12,0,3">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0"
+                      Visibility="{Binding HasDots, Converter={StaticResource BoolVis}}">
+            <Ellipse Width="5" Height="5" Fill="{DynamicResource Accent}" Margin="0,0,3,0"/>
+            <Ellipse x:Name="DotTwo" Width="5" Height="5" Fill="{DynamicResource Chip2}" Margin="0,0,3,0"/>
+            <Ellipse x:Name="DotThree" Width="5" Height="5" Fill="{DynamicResource Chip2}"/>
+          </StackPanel>
+          <TextBlock Style="{StaticResource Caps}" Text="{Binding Title}" VerticalAlignment="Center"/>
+          <TextBlock Style="{StaticResource Caps}" Text="{Binding CountText}" Margin="10,0,0,0" Foreground="{DynamicResource Text4}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <TextBlock FontSize="12" Foreground="{DynamicResource Text3}" TextWrapping="Wrap" Margin="4,4,4,2"
+                   Visibility="{Binding NoteAbove, Converter={StaticResource BoolVis}}"><Run Text="{Binding Note, Mode=OneWay}"/><Run Text="{Binding NoteStrong, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource Text2}"/><Run Text="{Binding NoteTail, Mode=OneWay}"/></TextBlock>
+        <Grid Margin="-6,0,-6,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <ItemsControl Grid.ColumnSpan="4" ItemsSource="{Binding Items}" ItemTemplate="{StaticResource TileTemplate}" Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="4"/>
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+          </ItemsControl>
+          <!-- It keeps to the last row of tiles, however many rows there are. -->
+          <Grid Grid.Column="{Binding NoteColumn}" Grid.ColumnSpan="{Binding NoteSpan}" VerticalAlignment="Bottom" Height="118" Margin="20,0,18,0"
+                Visibility="{Binding NoteBeside, Converter={StaticResource BoolVis}}">
+          <DockPanel VerticalAlignment="Center">
+            <TextBlock DockPanel.Dock="Left" Style="{StaticResource Icon}" Text="&#xE946;" FontSize="13" Foreground="{DynamicResource Text4}"
+                       VerticalAlignment="Top" Margin="0,3,11,0"/>
+            <TextBlock FontSize="12" Foreground="{DynamicResource Text3}" TextWrapping="Wrap" LineHeight="18"><Run Text="{Binding Note, Mode=OneWay}"/><Run Text="{Binding NoteStrong, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource Text2}"/><Run Text="{Binding NoteTail, Mode=OneWay}"/></TextBlock>
+          </DockPanel>
+          </Grid>
+        </Grid>
+      </StackPanel>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Dot2}" Value="True">
+          <Setter TargetName="DotTwo" Property="Fill" Value="{DynamicResource Accent}"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Dot3}" Value="True">
+          <Setter TargetName="DotThree" Property="Fill" Value="{DynamicResource Accent}"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- A row of an area: the tick, the name, a sentence, and a line that opens what it
+         changes. -->
     <DataTemplate x:Key="ItemTemplate">
       <Grid>
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <CheckBox Style="{StaticResource ItemRow}" IsChecked="{Binding Check, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}">
+        <CheckBox Style="{StaticResource ItemRow}" IsChecked="{Binding IsSelected, Mode=TwoWay}" AutomationProperties.Name="{Binding Title}">
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
@@ -1335,10 +1584,10 @@
               <TextBlock Text="{Binding Description}" Foreground="{DynamicResource Text2}" FontSize="12" TextWrapping="Wrap"
                          Margin="0,2,0,0" Visibility="{Binding HasDescription, Converter={StaticResource BoolVis}}"/>
               <StackPanel Orientation="Horizontal" Margin="-7,5,0,-3">
-                <ToggleButton Style="{StaticResource DetailsToggle}" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Content="{Binding ToggleLabel}"/>
+                <ToggleButton Style="{StaticResource DetailsToggle}" IsChecked="{Binding IsExpanded, Mode=TwoWay}" Content="{Binding DetailsLabel}"/>
               </StackPanel>
               <Border x:Name="DetailsPanel" CornerRadius="8" Background="{DynamicResource Well}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1"
-                      Padding="12,9,12,10" Margin="0,8,0,2" Visibility="{Binding ShowDetails, Converter={StaticResource BoolVis}}">
+                      Padding="12,9,12,10" Margin="0,8,0,2" Visibility="{Binding IsExpanded, Converter={StaticResource BoolVis}}">
                 <Border.RenderTransform>
                   <TranslateTransform Y="0"/>
                 </Border.RenderTransform>
@@ -1364,13 +1613,6 @@
             </StackPanel>
           </Grid>
         </CheckBox>
-        <Border x:Name="PartsPanel" Grid.Row="1" CornerRadius="9" Background="{DynamicResource Well}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1"
-                Padding="0,4,0,4" Margin="51,-5,17,14" Visibility="{Binding ShowParts, Converter={StaticResource BoolVis}}">
-          <Border.RenderTransform>
-            <TranslateTransform Y="0"/>
-          </Border.RenderTransform>
-          <ItemsControl ItemsSource="{Binding Parts}" ItemTemplate="{StaticResource PartTemplate}" Focusable="False"/>
-        </Border>
         <Border x:Name="Sep" Style="{StaticResource Rule}"/>
       </Grid>
       <DataTemplate.Triggers>
@@ -1383,13 +1625,6 @@
               <Storyboard>
                 <DoubleAnimation Storyboard.TargetName="DetailsPanel" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.2"/>
                 <DoubleAnimation Storyboard.TargetName="DetailsPanel" From="-6" To="0" Duration="0:0:0.24"
-                                 Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)">
-                  <DoubleAnimation.EasingFunction>
-                    <QuinticEase EasingMode="EaseOut"/>
-                  </DoubleAnimation.EasingFunction>
-                </DoubleAnimation>
-                <DoubleAnimation Storyboard.TargetName="PartsPanel" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.2"/>
-                <DoubleAnimation Storyboard.TargetName="PartsPanel" From="-6" To="0" Duration="0:0:0.24"
                                  Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)">
                   <DoubleAnimation.EasingFunction>
                     <QuinticEase EasingMode="EaseOut"/>
@@ -2094,7 +2329,7 @@
             <TextBlock x:Name="ListIntro" Style="{StaticResource PageIntro}" FontSize="13"/>
           </StackPanel>
         </DockPanel>
-        <DockPanel Grid.Row="1" Margin="34,18,34,0">
+        <DockPanel x:Name="ListTools" Grid.Row="1" Margin="34,18,34,0">
           <Button x:Name="BtnSelectNone" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"/>
           <Button x:Name="BtnSelectAll" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"/>
           <TextBox x:Name="SearchBox" Style="{StaticResource SearchBox}" Width="290" HorizontalAlignment="Left"/>
@@ -2102,6 +2337,14 @@
         <ScrollViewer x:Name="ListScroll" Grid.Row="2" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Padding="34,0,24,10"
                       Margin="0,8,0,0" Focusable="False">
           <StackPanel>
+            <!-- A page of tiles has no search box. Its two buttons stand in line with the first label. -->
+            <Grid x:Name="TileArea" Visibility="Collapsed">
+              <ItemsControl x:Name="TileGroups" ItemTemplate="{StaticResource TileGroupTemplate}" Focusable="False"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,-4,0">
+                <Button x:Name="BtnTilesAll" Style="{StaticResource GhostButton}"/>
+                <Button x:Name="BtnTilesNone" Style="{StaticResource GhostButton}"/>
+              </StackPanel>
+            </Grid>
             <ItemsControl x:Name="ListGroups" ItemTemplate="{StaticResource GroupTemplate}" Focusable="False"/>
             <StackPanel x:Name="ListEmpty" Visibility="Collapsed" Margin="0,40,0,20" HorizontalAlignment="Center">
               <Border x:Name="ListEmptyBadge" Width="52" Height="52" CornerRadius="26" Background="{DynamicResource SuccessBg}"
@@ -2330,6 +2573,61 @@
             <Button x:Name="BtnPickOpen" Style="{StaticResource MenuRow}" ContentTemplate="{StaticResource MenuActionTemplate}"/>
           </StackPanel>
         </ScrollViewer>
+      </Border>
+    </Grid>
+
+    <!-- One tile, opened: what it does and the changes it holds, each with a tick of its
+         own. It lies over the page the way the confirmation sheet does. -->
+    <Grid x:Name="DetailOverlay" Visibility="Collapsed" Background="{DynamicResource Dim}" Panel.ZIndex="10">
+      <Border x:Name="DetailSheet" Width="620" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="16" Padding="24,22,24,20"
+              Background="{DynamicResource Sheet}" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+              RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <TransformGroup>
+            <ScaleTransform ScaleX="1" ScaleY="1"/>
+            <TranslateTransform Y="0"/>
+          </TransformGroup>
+        </Border.RenderTransform>
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="40" ShadowDepth="14" Direction="270" Opacity="0.5" Color="#000000"/>
+        </Border.Effect>
+        <StackPanel>
+          <DockPanel>
+            <Image x:Name="DetailIcon" DockPanel.Dock="Left" Width="52" Height="52" Margin="0,0,15,0" Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="HighQuality"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="DetailTitle" Style="{StaticResource PageTitle}" FontSize="20"/>
+              <StackPanel Orientation="Horizontal" Margin="1,5,0,0">
+                <StackPanel x:Name="DetailDots" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                  <Ellipse Width="5" Height="5" Fill="{DynamicResource Accent}" Margin="0,0,3,0"/>
+                  <Ellipse x:Name="DetailDot2" Width="5" Height="5" Fill="{DynamicResource Chip2}" Margin="0,0,3,0"/>
+                  <Ellipse x:Name="DetailDot3" Width="5" Height="5" Fill="{DynamicResource Chip2}"/>
+                </StackPanel>
+                <TextBlock x:Name="DetailLevel" Style="{StaticResource Caps}" VerticalAlignment="Center"/>
+              </StackPanel>
+            </StackPanel>
+          </DockPanel>
+          <TextBlock x:Name="DetailText" Style="{StaticResource PageIntro}" FontSize="13" Margin="0,14,0,14" LineHeight="19"/>
+          <Border CornerRadius="9" Background="{DynamicResource Well}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1" Padding="0,4,0,4">
+            <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+              <ItemsControl x:Name="DetailParts" ItemTemplate="{StaticResource PartTemplate}" Focusable="False"/>
+            </ScrollViewer>
+          </Border>
+          <Grid Margin="0,16,0,0">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Border x:Name="DetailRecommended" Style="{StaticResource Chip}" Margin="0,0,6,0">
+                <TextBlock x:Name="DetailRecommendedText" FontSize="11" Foreground="{DynamicResource Text2}"/>
+              </Border>
+              <Border x:Name="DetailAdmin" Style="{StaticResource Chip}" Background="{DynamicResource CautionBg}" BorderBrush="{DynamicResource CautionLine}">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Style="{StaticResource Icon}" Text="&#xEA18;" FontSize="10" Foreground="{DynamicResource CautionFg}" Margin="0,1,5,0"/>
+                  <TextBlock x:Name="DetailAdminText" FontSize="11" Foreground="{DynamicResource CautionFg}"/>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+            <Button x:Name="BtnDetailDone" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right" Margin="0"/>
+          </Grid>
+        </StackPanel>
       </Border>
     </Grid>
 

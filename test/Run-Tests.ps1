@@ -140,8 +140,21 @@ Check 'the changes of a row belong together' {
             Assert ($item.Page -eq $first.Page -and $item.Group -eq $first.Group) "$($item.Id): not in the same group as the rest of row $($row.Name)"
             Assert ($item.Recommended -eq $first.Recommended) "$($item.Id): the changes of row $($row.Name) are not recommended alike"
         }
-        Assert ($row.Count -gt 1) "row $($row.Name) holds a single change: it needs no row"
         Assert (@($catalog | Where-Object { $_.Id -eq $row.Name }).Count -eq 0) "row $($row.Name) has the id of a change"
+    }
+}
+
+# The Privacy area is shown as tiles, one for each row. So every change there has a
+# row, and every row has the picture its tile shows.
+Check 'every change of a tiled area has a row, and every row a picture' {
+    foreach ($item in @($catalog | Where-Object { $_.Page -eq 'privacy' })) {
+        Assert ([bool]$item.Row) "$($item.Id): a change of the Privacy area needs a row"
+    }
+    foreach ($row in @($catalog | Where-Object { $_.Row } | ForEach-Object { $_.Row } | Sort-Object -Unique)) {
+        Assert (Test-Path -LiteralPath (Join-Path $src ('ui\icons\rows\' + $row + '.png'))) "missing ui\icons\rows\$row.png"
+    }
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $src 'ui\icons\rows') -Filter '*.png')) {
+        Assert (@($catalog | Where-Object { $_.Row -eq $file.BaseName }).Count -gt 0) "ui\icons\rows\$($file.Name) belongs to no row"
     }
 }
 
@@ -225,21 +238,22 @@ Check 'every item, page and group has its texts' {
             if ($item.NoteKey) { Assert ($english.ContainsKey($item.NoteKey)) "missing $($item.NoteKey)" }
         } else {
             Assert ($english.ContainsKey("item.$($item.Id).title")) "missing item.$($item.Id).title"
-            # A change inside a row has a title only: the row carries the description.
-            # On the Privacy page a title that says it all may stand alone; everywhere
-            # else a change explains itself.
+            # A change inside a row has a title only. The row carries the rest: its name,
+            # a few words for what ticking it comes to, and a sentence about it.
             if ($item.Row) {
-                Assert ($english.ContainsKey("row.$($item.Row).title")) "missing row.$($item.Row).title"
+                foreach ($part in 'title', 'out', 'desc') {
+                    Assert ($english.ContainsKey("row.$($item.Row).$part")) "missing row.$($item.Row).$part"
+                }
                 Assert (-not $english.ContainsKey("item.$($item.Id).desc")) "item.$($item.Id).desc is never shown"
-            } elseif ($item.Page -ne 'privacy') {
+            } else {
                 Assert ($english.ContainsKey("item.$($item.Id).desc")) "missing item.$($item.Id).desc"
             }
         }
     }
     # No text is left behind for a row or an item that is gone.
     $rowIds = @($catalog | Where-Object { $_.Row } | ForEach-Object { $_.Row } | Sort-Object -Unique)
-    foreach ($key in @($english.Keys | Where-Object { $_ -like 'row.*.title' -or $_ -like 'row.*.desc' })) {
-        $rowId = $key -replace '^row\.', '' -replace '\.(title|desc)$', ''
+    foreach ($key in @($english.Keys | Where-Object { $_ -match '^row\..+\.(title|out|desc)$' })) {
+        $rowId = $key -replace '^row\.', '' -replace '\.(title|out|desc)$', ''
         Assert ($rowIds -contains $rowId) "$key belongs to no row"
     }
     foreach ($key in @($english.Keys | Where-Object { $_ -like 'item.*.title' })) {

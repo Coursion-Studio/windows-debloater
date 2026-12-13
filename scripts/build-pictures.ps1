@@ -44,7 +44,8 @@ if (-not $report.ok) { throw ('The walk through the window failed: ' + $report.e
 $stages = [ordered]@{
     'home.png'         = 'home.png'
     'page-apps.png'    = 'apps.png'
-    'parts.png'        = 'privacy.png'
+    'tiles.png'        = 'privacy.png'
+    'detail.png'       = 'privacy-detail.png'
     'select-list.png'  = 'selections.png'
     'select-use.png'   = 'selection-file.png'
     'confirm.png'      = 'confirm.png'

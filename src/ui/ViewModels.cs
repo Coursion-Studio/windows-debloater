@@ -29,15 +29,19 @@ namespace Debloater.Ui
     }
 
     // One thing the tool can change: an app to remove or a setting to switch off.
-    // It is also a row that holds several such changes: the row's own tick then stands
-    // for all of them, and opening the row shows each with a tick of its own.
+    // It is also a tile that stands for several such changes: the tile's own tick then
+    // stands for all of them, and opening it shows each with a tick of its own.
     public class ItemVm : Observable
     {
-        // Raised when a person ticks or unticks any item. For a row that holds several
-        // changes it is raised once, by the row, after all of them were set.
+        // Raised when a person ticks or unticks any item. For a tile that holds several
+        // changes it is raised once, by the tile, after all of them were set.
         public static event EventHandler AnySelectionChanged;
 
-        public ItemVm() { Parts = new ObservableCollection<ItemVm>(); }
+        public ItemVm()
+        {
+            Parts = new ObservableCollection<ItemVm>();
+            DoneParts = new ObservableCollection<ItemVm>();
+        }
 
         public string Id { get; set; }
         public string Title { get; set; }
@@ -50,7 +54,7 @@ namespace Debloater.Ui
         public string RecommendedText { get; set; }
         public string DetailsLabel { get; set; }
 
-        // What a change inside a row touches: the name of a setting, a service or a task.
+        // What a change inside a tile touches: the name of a setting, a service or a task.
         public string Hint { get; set; }
         // A word of caution in a box, such as "Back on", and what it means.
         public string Flag { get; set; }
@@ -59,13 +63,30 @@ namespace Debloater.Ui
 
         public bool HasDescription { get { return !string.IsNullOrEmpty(Description); } }
 
-        // The changes inside this row. Empty for a row that is one change itself.
-        public ObservableCollection<ItemVm> Parts { get; private set; }
-        public bool HasParts { get { return Parts.Count > 0; } }
-        // The line that opens the row: how many changes it holds, and, with {0} and {1},
-        // how many of them are ticked when not all are.
-        public string PartsLabel { get; set; }
+        // True for a change that is in place already: there is nothing to tick.
+        public bool IsDone { get; set; }
+
+        // ---- What only a tile has.
+
+        // Its picture. Typed as object so this file does not need the WPF assemblies.
+        public object Icon { get; set; }
+        // A few words for what ticking it comes to, such as "Required only".
+        public string OutText { get; set; }
+        // What stands there once every change in it is in place.
+        public string DoneText { get; set; }
+        // "{0} of {1} changes", for when only some are ticked.
         public string PartsSomeFormat { get; set; }
+        // What the small button that opens it is called.
+        public string OpenTip { get; set; }
+        // The level it belongs to, and how deep that goes: one, two or three dots.
+        public string LevelText { get; set; }
+        public bool Dot2 { get; set; }
+        public bool Dot3 { get; set; }
+
+        // The changes in this tile that can still be made, and the ones in place already.
+        public ObservableCollection<ItemVm> Parts { get; private set; }
+        public ObservableCollection<ItemVm> DoneParts { get; private set; }
+        public bool HasParts { get { return Parts.Count > 0; } }
 
         public void AddPart(ItemVm part)
         {
@@ -77,7 +98,7 @@ namespace Debloater.Ui
         {
             if (e.PropertyName != "IsSelected") return;
             Raise("Check");
-            Raise("ToggleLabel");
+            Raise("StatusText");
         }
 
         int TickedParts()
@@ -87,19 +108,21 @@ namespace Debloater.Ui
             return count;
         }
 
-        // What the line under the title says.
-        public string ToggleLabel
+        // The line under a tile's name.
+        public string StatusText
         {
             get
             {
-                if (Parts.Count == 0) return DetailsLabel;
+                if (IsDone) return DoneText;
+                if (HasFlag) return Flag;
                 int ticked = TickedParts();
-                if (ticked == 0 || ticked == Parts.Count || string.IsNullOrEmpty(PartsSomeFormat)) return PartsLabel;
-                return string.Format(PartsSomeFormat, ticked, Parts.Count);
+                if (ticked > 0 && ticked < Parts.Count && !string.IsNullOrEmpty(PartsSomeFormat))
+                    return string.Format(PartsSomeFormat, ticked, Parts.Count);
+                return OutText;
             }
         }
 
-        // The row's tick: on, off, or in between when only some of its changes are ticked.
+        // The tick: on, off, or in between when only some of a tile's changes are ticked.
         public bool? Check
         {
             get
@@ -116,7 +139,7 @@ namespace Debloater.Ui
                 if (Parts.Count == 0) { IsSelected = on; return; }
                 foreach (ItemVm part in Parts) part.SetSelectedQuietly(on);
                 Raise("Check");
-                Raise("ToggleLabel");
+                Raise("StatusText");
                 EventHandler handler = AnySelectionChanged;
                 if (handler != null) handler(this, EventArgs.Empty);
             }
@@ -150,32 +173,31 @@ namespace Debloater.Ui
         public bool IsExpanded
         {
             get { return expanded; }
-            set
-            {
-                if (expanded == value) return;
-                expanded = value;
-                Raise("IsExpanded");
-                Raise("ShowDetails");
-                Raise("ShowParts");
-            }
+            set { if (expanded == value) return; expanded = value; Raise("IsExpanded"); }
         }
-
-        // Opened, a row shows either what it changes or the changes it holds.
-        public bool ShowDetails { get { return expanded && Parts.Count == 0; } }
-        public bool ShowParts { get { return expanded && Parts.Count > 0; } }
     }
 
     public class GroupVm
     {
-        public GroupVm() { Items = new ObservableCollection<ItemVm>(); }
+        public GroupVm() { Items = new ObservableCollection<ItemVm>(); NoteSpan = 1; }
         public string Title { get; set; }
         public string CountText { get; set; }
-        // A line under the label that says what the catch of this group is, in three
-        // pieces so that the middle one can stand out. Empty hides the line.
+        // A line that says what the catch of this group is, in three pieces so that the
+        // middle one can stand out. Empty hides the line.
         public string Note { get; set; }
         public string NoteStrong { get; set; }
         public string NoteTail { get; set; }
         public bool HasNote { get { return !string.IsNullOrEmpty(Note) || !string.IsNullOrEmpty(NoteStrong); } }
+        // On a page of tiles: how deep this level goes, shown as one, two or three dots,
+        // and where the note stands. Beside the tiles when the last row has room for it,
+        // from column NoteColumn across NoteSpan columns; above them otherwise.
+        public bool HasDots { get; set; }
+        public bool Dot2 { get; set; }
+        public bool Dot3 { get; set; }
+        public int NoteColumn { get; set; }
+        public int NoteSpan { get; set; }
+        public bool NoteBeside { get; set; }
+        public bool NoteAbove { get { return HasNote && !NoteBeside; } }
         public ObservableCollection<ItemVm> Items { get; private set; }
     }
 

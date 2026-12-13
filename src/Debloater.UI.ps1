@@ -28,11 +28,13 @@ if (-not ('Debloater.Ui.Glide' -as [type])) {
 
 # The overview, the areas in the order they are listed, then History and Settings.
 # File names the page's picture in ui\icons; the glyph stands in when it is missing.
+# An area with Tiles shows its rows as tiles, one for each row of the catalog, with the
+# changes of a row behind its tile; the others list their changes one under the other.
 $script:Pages = @(
     @{ Id = 'home';     Glyph = 0xEA99; Groups = @(); File = 'overview' },
     @{ Id = 'apps';     Glyph = 0xE71D; Groups = @('remove', 'optional', 'gaming'); File = 'apps' },
     @{ Id = 'ads';      Glyph = 0xE789; Groups = @('promoted', 'start', 'tips', 'privacy'); File = 'ads' },
-    @{ Id = 'privacy';  Glyph = 0xEA18; Groups = @('settings', 'senders', 'firewall'); File = 'privacy' },
+    @{ Id = 'privacy';  Glyph = 0xEA18; Groups = @('settings', 'senders', 'firewall'); File = 'privacy'; Tiles = $true },
     @{ Id = 'edge';     Glyph = 0xE774; Groups = @('edge', 'widgets'); File = 'edge' },
     @{ Id = 'look';     Glyph = 0xE771; Groups = @('lock', 'desktop'); File = 'look' },
     @{ Id = 'onedrive'; Glyph = 0xE753; Groups = @('onedrive'); File = 'onedrive' },
@@ -195,6 +197,29 @@ function Get-AreaIcon {
         } catch {}
     }
     $script:IconCache[$PageId] = $image
+    return $image
+}
+
+# The picture of a tile: ui\icons\rows\<row>.png. A tile without one shows none.
+function Get-RowIcon {
+    param([string]$Row)
+    $key = 'row:' + $Row
+    if ($script:IconCache.ContainsKey($key)) { return $script:IconCache[$key] }
+    $image = $null
+    $file = Join-Path $PSScriptRoot ('ui\icons\rows\' + $Row + '.png')
+    if (Test-Path -LiteralPath $file) {
+        try {
+            $bitmap = New-Object Windows.Media.Imaging.BitmapImage
+            $bitmap.BeginInit()
+            $bitmap.CacheOption = [Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+            $bitmap.DecodePixelWidth = 160
+            $bitmap.UriSource = New-Object Uri($file)
+            $bitmap.EndInit()
+            $bitmap.Freeze()
+            $image = $bitmap
+        } catch {}
+    }
+    $script:IconCache[$key] = $image
     return $image
 }
 
@@ -651,32 +676,42 @@ function New-ItemVm {
         $vm.Flag = T 'flag.insider'
         $vm.FlagTip = T 'flag.insider.tip'
     }
+    $vm.IsDone = ($script:State[$Item.Id].State -eq 'done')
     $vm.SetSelectedQuietly([bool]$script:Selected[$Item.Id])
     return $vm
 }
 
-# A row that holds several changes. It is filled with them one by one and then finished
-# with Complete-RowVm, which gives it what follows from them.
-function New-RowVm {
-    param([string]$Row)
+# A tile: one row of the catalog, standing for the changes that share it. It is filled
+# with them one by one and then finished with Complete-TileVm, which gives it what
+# follows from them.
+function New-TileVm {
+    param([string]$Row, $Group)
     $vm = New-Object Debloater.Ui.ItemVm
     $vm.Id = $Row
     $vm.Title = Get-DebloaterRowTitle $Row
     $vm.Description = Get-DebloaterRowDescription $Row
+    $vm.OutText = Get-DebloaterRowOutcome $Row
+    $vm.Icon = Get-RowIcon $Row
     $vm.AdminText = T 'badge.admin'
     $vm.RecommendedText = T 'badge.recommended'
-    $vm.DetailsLabel = T 'item.details'
-    $vm.PartsSomeFormat = T 'row.parts.some'
+    $vm.DoneText = T 'state.done'
+    $vm.PartsSomeFormat = T 'tile.some'
+    $vm.OpenTip = T 'tile.open'
+    $vm.LevelText = $Group.Title
+    $vm.Dot2 = $Group.Dot2
+    $vm.Dot3 = $Group.Dot3
     return $vm
 }
 
-function Complete-RowVm {
+function Complete-TileVm {
     param($Vm)
     $parts = @($Vm.Parts)
-    $Vm.PartsLabel = TN 'row.parts' $parts.Count
-    $Vm.NeedsAdmin = (@($parts | Where-Object { $_.NeedsAdmin }).Count -gt 0)
-    $Vm.Recommended = (@($parts | Where-Object { -not $_.Recommended }).Count -eq 0)
-    # One of them is back on: the row says so without being opened.
+    # With nothing left to do in it, the tile shows a green tick instead of a box.
+    $Vm.IsDone = ($parts.Count -eq 0)
+    $all = $parts + @($Vm.DoneParts)
+    $Vm.NeedsAdmin = (@($all | Where-Object { $_.NeedsAdmin }).Count -gt 0)
+    $Vm.Recommended = (@($all | Where-Object { -not $_.Recommended }).Count -eq 0)
+    # One of its changes is back on: the tile says so without being opened.
     $back = @($parts | Where-Object { $_.Flag -eq (T 'flag.backon') }) | Select-Object -First 1
     if ($back) { $Vm.Flag = $back.Flag; $Vm.FlagTip = $back.FlagTip }
 }
@@ -924,6 +959,12 @@ function Build-List {
     $ui.BtnSelectNone.Content = T 'list.clear'
     $ui.BtnDebloatSmall.Content = T 'btn.debloat'
 
+    if ($page.Tiles) { Build-Tiles $page; return }
+    $ui.TileArea.Visibility = 'Collapsed'
+    $ui.TileGroups.ItemsSource = $null
+    $ui.ListTools.Visibility = 'Visible'
+    $ui.ListGroups.Visibility = 'Visible'
+
     $filter = ([string]$ui.SearchBox.Text).Trim()
     $script:PageVms = @{}
     $groups = New-Collection
@@ -935,31 +976,11 @@ function Build-List {
         $group = New-Object Debloater.Ui.GroupVm
         $group.Title = Format-Caps (T ('group.' + $id + '.' + $groupId))
         Set-GroupNote $group ('group.' + $id + '.' + $groupId + '.note')
-        # Changes that share a row are gathered under it, in the place of the first of them.
-        $rows = @{}
         foreach ($item in $items) {
             $vm = New-ItemVm $item
-            if ($item.Row) {
-                if (-not $rows.ContainsKey($item.Row)) {
-                    $rows[$item.Row] = New-RowVm $item.Row
-                    $group.Items.Add($rows[$item.Row])
-                }
-                $rows[$item.Row].AddPart($vm)
-                continue
-            }
             if ($filter -and ($vm.Title + ' ' + $vm.Description).IndexOf($filter, [StringComparison]::CurrentCultureIgnoreCase) -lt 0) { continue }
             $script:PageVms[$item.Id] = $vm
             $group.Items.Add($vm)
-        }
-        foreach ($row in @($rows.Values)) {
-            Complete-RowVm $row
-            # A search looks at the row and at everything in it, and shows the row whole.
-            $text = $row.Title + ' ' + $row.Description + ' ' + (@($row.Parts | ForEach-Object { $_.Title + ' ' + $_.Hint }) -join ' ')
-            if ($filter -and $text.IndexOf($filter, [StringComparison]::CurrentCultureIgnoreCase) -lt 0) {
-                [void]$group.Items.Remove($row)
-                continue
-            }
-            foreach ($part in @($row.Parts)) { $script:PageVms[$part.Id] = $part }
         }
         if ($group.Items.Count -eq 0) { continue }
         $group.CountText = [string]$group.Items.Count
@@ -1009,6 +1030,139 @@ function Build-List {
     }
     $ui.BtnSelectAll.IsEnabled = ($pageTodo -gt 0)
     $ui.BtnSelectNone.IsEnabled = ($pageTodo -gt 0)
+}
+
+# An area as tiles, level by level: one tile for each row of the catalog that says
+# something about this PC. A tile holds the changes of its row that can still be made,
+# which its tick stands for, and the ones that are in place already.
+function Build-Tiles {
+    param($Page)
+    $ui = $script:Ui
+    $id = $Page.Id
+    $ui.ListTools.Visibility = 'Collapsed'
+    $ui.ListGroups.ItemsSource = $null
+    $ui.ListGroups.Visibility = 'Collapsed'
+    $ui.DoneItems.ItemsSource = $null
+    $ui.DoneLabel.Visibility = 'Collapsed'
+    $ui.DoneCard.Visibility = 'Collapsed'
+    $ui.BtnTilesAll.Content = T 'list.selectall'
+    $ui.BtnTilesNone.Content = T 'list.clear'
+
+    $script:PageVms = @{}
+    $groups = New-Collection
+    $pageTodo = 0
+    $depth = 0
+    foreach ($groupId in $Page.Groups) {
+        $depth++
+        $items = @($script:Catalog | Where-Object { $_.Page -eq $id -and $_.Group -eq $groupId -and $script:State[$_.Id].State -in 'todo', 'done' })
+        if ($items.Count -eq 0) { continue }
+        $group = New-Object Debloater.Ui.GroupVm
+        $group.Title = Format-Caps (T ('group.' + $id + '.' + $groupId))
+        # How deep the level goes: one dot for the first, two for the second, three for the third.
+        $group.HasDots = (@($Page.Groups).Count -gt 1)
+        $group.Dot2 = ($depth -ge 2)
+        $group.Dot3 = ($depth -ge 3)
+        Set-GroupNote $group ('group.' + $id + '.' + $groupId + '.note')
+        $tiles = @{}
+        foreach ($item in $items) {
+            $row = [string]$item.Row
+            if (-not $tiles.ContainsKey($row)) {
+                $tiles[$row] = New-TileVm $row $group
+                $group.Items.Add($tiles[$row])
+            }
+            $vm = New-ItemVm $item
+            if ($script:State[$item.Id].State -eq 'todo') {
+                $tiles[$row].AddPart($vm)
+                $script:PageVms[$item.Id] = $vm
+                $pageTodo++
+            } else {
+                $tiles[$row].DoneParts.Add($vm)
+            }
+        }
+        foreach ($tile in @($tiles.Values)) { Complete-TileVm $tile }
+        $group.CountText = [string]$group.Items.Count
+        # The note stands beside the tiles when the last row of four has room left.
+        $last = $group.Items.Count % 4
+        if ($group.HasNote -and $last -gt 0) {
+            $group.NoteBeside = $true
+            $group.NoteColumn = $last
+            $group.NoteSpan = 4 - $last
+        }
+        $groups.Add($group)
+    }
+    $ui.TileGroups.ItemsSource = $groups
+
+    if ($groups.Count -gt 0) {
+        $ui.TileArea.Visibility = 'Visible'
+        $ui.ListEmpty.Visibility = 'Collapsed'
+    } else {
+        # Nothing on this page says anything about this PC.
+        $ui.TileArea.Visibility = 'Collapsed'
+        $ui.ListEmptyGlyph.Text = Glyph 0xE73E
+        $ui.ListEmptyBadge.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'SuccessBg')
+        $ui.ListEmptyBadge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'SuccessLine')
+        $ui.ListEmptyGlyph.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'SuccessFg')
+        $ui.ListEmptyTitle.Text = T 'list.clean.title'
+        $ui.ListEmptyText.Text = T 'page.empty'
+        $ui.ListEmpty.Visibility = 'Visible'
+    }
+    $ui.BtnTilesAll.IsEnabled = ($pageTodo -gt 0)
+    $ui.BtnTilesNone.IsEnabled = ($pageTodo -gt 0)
+}
+
+# One tile, opened over the page: what it does, and its changes with a tick each. The
+# ticks are the tile's own, so the tile behind the sheet follows them as they change.
+function Show-Detail {
+    param($Tile)
+    if (-not $Tile -or $script:Mode -ne 'browse' -or $script:DetailOpen) { return }
+    $script:DetailOpen = $true
+    $ui = $script:Ui
+    $ui.DetailIcon.Source = $Tile.Icon
+    if ($Tile.Icon) { $ui.DetailIcon.Visibility = 'Visible' } else { $ui.DetailIcon.Visibility = 'Collapsed' }
+    $ui.DetailTitle.Text = $Tile.Title
+    $ui.DetailLevel.Text = $Tile.LevelText
+    $fill = [Windows.Shapes.Shape]::FillProperty
+    $second = 'Chip2'
+    $third = 'Chip2'
+    if ($Tile.Dot2) { $second = 'Accent' }
+    if ($Tile.Dot3) { $third = 'Accent' }
+    $ui.DetailDot2.SetResourceReference($fill, $second)
+    $ui.DetailDot3.SetResourceReference($fill, $third)
+    $ui.DetailText.Text = [string]$Tile.Description
+    if ($Tile.Description) { $ui.DetailText.Visibility = 'Visible' } else { $ui.DetailText.Visibility = 'Collapsed' }
+
+    # What can still be done first, then what is in place already.
+    $parts = New-Collection
+    foreach ($part in @($Tile.Parts)) { $parts.Add($part) }
+    foreach ($part in @($Tile.DoneParts)) { $parts.Add($part) }
+    $ui.DetailParts.ItemsSource = $parts
+
+    $ui.DetailRecommendedText.Text = T 'badge.recommended'
+    $ui.DetailAdminText.Text = T 'badge.admin'
+    if ($Tile.Recommended) { $ui.DetailRecommended.Visibility = 'Visible' } else { $ui.DetailRecommended.Visibility = 'Collapsed' }
+    if ($Tile.NeedsAdmin) { $ui.DetailAdmin.Visibility = 'Visible' } else { $ui.DetailAdmin.Visibility = 'Collapsed' }
+    $ui.BtnDetailDone.Content = T 'btn.done'
+
+    # It arrives the way the confirmation sheet does.
+    $ui.DetailOverlay.IsHitTestVisible = $true
+    $ui.DetailOverlay.Visibility = 'Visible'
+    Start-Motion $ui.DetailOverlay ([Windows.UIElement]::OpacityProperty) 1 200 -From 0 -Keep
+    $scale = $ui.DetailSheet.RenderTransform.Children[0]
+    $offset = $ui.DetailSheet.RenderTransform.Children[1]
+    Start-Motion $scale ([Windows.Media.ScaleTransform]::ScaleXProperty) 1 320 -From 0.92 -Ease 'back'
+    Start-Motion $scale ([Windows.Media.ScaleTransform]::ScaleYProperty) 1 320 -From 0.92 -Ease 'back'
+    Start-Motion $offset ([Windows.Media.TranslateTransform]::YProperty) 0 320 -From 18 -Ease 'quint'
+    [void]$ui.BtnDetailDone.Focus()
+}
+
+function Hide-Detail {
+    if (-not $script:DetailOpen) { return }
+    $script:DetailOpen = $false
+    $overlay = $script:Ui.DetailOverlay
+    $overlay.IsHitTestVisible = $false
+    Start-Motion $overlay ([Windows.UIElement]::OpacityProperty) 0 160 -Keep -Then {
+        if (-not $script:DetailOpen) { $script:Ui.DetailOverlay.Visibility = 'Collapsed' }
+    }
 }
 
 function Get-UiCulture {
@@ -2767,6 +2921,11 @@ function Update-UpdateSettings {
 
 function Invoke-KeyDown {
     param($e)
+    # While a tile is open, Esc and Enter close it and nothing else is a shortcut.
+    if ($script:DetailOpen) {
+        if ($e.Key -in 'Escape', 'Return') { Hide-Detail; $e.Handled = $true }
+        return
+    }
     $control = ([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control) -ne 0
     $typing = ([Windows.Input.Keyboard]::FocusedElement -is [Windows.Controls.TextBox])
     $onArea = ($script:CategoryIds -contains $script:CurrentPage)
@@ -2787,7 +2946,7 @@ function Invoke-KeyDown {
     } elseif ($control -and $e.Key -eq 'A' -and $script:Mode -eq 'browse' -and -not $typing -and $onArea) {
         Set-ItemsSelected @(Get-TodoItems $script:CurrentPage) $true
         $e.Handled = $true
-    } elseif ($control -and $e.Key -eq 'F' -and $script:Mode -eq 'browse' -and $onArea) {
+    } elseif ($control -and $e.Key -eq 'F' -and $script:Mode -eq 'browse' -and $onArea -and $script:Ui.ListTools.Visibility -eq 'Visible') {
         [void]$script:Ui.SearchBox.Focus()
         $script:Ui.SearchBox.SelectAll()
         $e.Handled = $true
@@ -3221,48 +3380,72 @@ function Invoke-DebloaterSelfTest {
             Save-DebloaterScreenshot (Join-Path $dir ('page-' + $page + '.png'))
         }
 
-        # A row that holds several changes: its tick stands for all of them, opening it
-        # shows them, and each can be unticked on its own.
+        # A page of tiles: a tile's tick stands for all the changes behind it, its arrow
+        # opens them in a sheet, and there each can be unticked on its own.
         Select-TestNav 'privacy'
-        # The fullest row of the first group, so that it is in view from the top of the page.
-        $holderVm = @(@($ui.ListGroups.Items)[0].Items | Where-Object { $_.Parts.Count -gt 1 } | Sort-Object { $_.Parts.Count } -Descending) | Select-Object -First 1
-        if (-not $holderVm) { throw 'The Privacy page has no row that holds several changes.' }
-        $holder = @(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $holderVm.Id }) | Select-Object -First 1
-        if (-not $holder) { throw 'A row that holds several changes is not on the page.' }
-        $partIds = @($holderVm.Parts | ForEach-Object { $_.Id })
-        $wasTicked = @($partIds | Where-Object { $script:Selected[$_] })
-        $holder.IsChecked = $false
+        if ($ui.TileArea.Visibility -ne 'Visible' -or $ui.ListTools.Visibility -eq 'Visible') { throw 'The Privacy page did not come up as tiles.' }
+        $ui.TileGroups.UpdateLayout()
+        $pageBefore = @(Get-SelectedIds | Where-Object { $script:ById[$_].Page -eq 'privacy' })
+        # The fullest tile of the first level.
+        $tileVm = @(@($ui.TileGroups.Items)[0].Items | Where-Object { $_.Parts.Count -gt 1 } | Sort-Object { $_.Parts.Count } -Descending) | Select-Object -First 1
+        if (-not $tileVm) { throw 'The Privacy page has no tile that holds several changes.' }
+        if (-not $tileVm.Icon) { throw 'A tile has no picture.' }
+        $tile = @(Find-Visuals $ui.TileGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $tileVm.Id }) | Select-Object -First 1
+        if (-not $tile) { throw 'A tile that holds several changes is not on the page.' }
+        $partIds = @($tileVm.Parts | ForEach-Object { $_.Id })
+        $tile.IsChecked = $false
         Invoke-UiIdle
-        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne 0) { throw 'Unticking a row left some of its changes ticked.' }
-        $holder.IsChecked = $true
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne 0) { throw 'Unticking a tile left some of its changes ticked.' }
+        $tile.IsChecked = $true
         Invoke-UiIdle
-        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne $partIds.Count) { throw 'Ticking a row did not tick all of its changes.' }
-        if ($holderVm.ToggleLabel -ne $holderVm.PartsLabel) { throw 'A fully ticked row does not say how many changes it holds.' }
-        $opener = @(Find-Visuals $holder ([Windows.Controls.Primitives.ToggleButton]))[0]
-        $opener.IsChecked = $true
-        Invoke-UiIdle
-        $ui.ListGroups.UpdateLayout()
-        $partBox = @(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $partIds[0] }) | Select-Object -First 1
-        if (-not $partBox) { throw 'Opening a row did not show the changes it holds.' }
-        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne $partIds.Count) { throw 'Opening a row changed its ticks.' }
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne $partIds.Count) { throw 'Ticking a tile did not tick all of its changes.' }
+        # A tile with a change that is back on says that instead.
+        if (-not $tileVm.HasFlag -and $tileVm.StatusText -ne $tileVm.OutText) { throw 'A ticked tile does not say what ticking it comes to.' }
+        Test-VisualStates $tile ($common + 'Unchecked' + 'Indeterminate' + 'Checked')
+        Save-DebloaterScreenshot (Join-Path $dir 'tiles.png')
+
+        # The arrow opens the sheet, and that changes no tick.
+        $arrow = @(Find-Visuals $tile ([Windows.Controls.Button]) | Where-Object { [string]$_.Tag -eq 'open' }) | Select-Object -First 1
+        if (-not $arrow) { throw 'A tile has no arrow to open it.' }
+        Test-VisualStates $arrow $common
+        Invoke-TestClick $arrow
+        if (-not $script:DetailOpen -or $ui.DetailOverlay.Visibility -ne 'Visible') { throw 'The arrow on a tile did not open its changes.' }
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne $partIds.Count) { throw 'Opening a tile changed its ticks.' }
+        $ui.DetailParts.UpdateLayout()
+        $partBox = @(Find-Visuals $ui.DetailParts ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $partIds[0] }) | Select-Object -First 1
+        if (-not $partBox) { throw 'The sheet does not list the changes of its tile.' }
         $partBox.IsChecked = $false
         Invoke-UiIdle
-        if ($script:Selected[$partIds[0]]) { throw 'Unticking one change inside a row did not untick it.' }
-        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne ($partIds.Count - 1)) { throw 'Unticking one change inside a row changed the others.' }
-        if ($null -ne $holder.IsChecked) { throw 'A row with one change unticked does not show the in-between tick.' }
-        if ($holderVm.ToggleLabel -eq $holderVm.PartsLabel) { throw 'A row with one change unticked does not say how many are ticked.' }
-        Test-VisualStates $holder ($common + 'Checked' + 'Unchecked' + 'Indeterminate')
+        if ($script:Selected[$partIds[0]]) { throw 'Unticking one change in the sheet did not untick it.' }
+        if (@($partIds | Where-Object { $script:Selected[$_] }).Count -ne ($partIds.Count - 1)) { throw 'Unticking one change in the sheet changed the others.' }
+        if ($null -ne $tile.IsChecked) { throw 'A tile with one change unticked does not show the in-between tick.' }
+        if (-not $tileVm.HasFlag -and $tileVm.StatusText -eq $tileVm.OutText) { throw 'A tile with one change unticked does not say how many are ticked.' }
         Test-VisualStates $partBox ($common + 'Checked' + 'Unchecked')
-        Save-DebloaterScreenshot (Join-Path $dir 'parts.png')
-        # Search finds a row by one of the changes inside it.
-        $ui.SearchBox.Text = [string]$holderVm.Parts[1].Hint
-        Invoke-UiIdle
-        if (@(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -eq $holderVm.Id }).Count -ne 1) { throw 'Search did not find a row by a change inside it.' }
-        $ui.SearchBox.Text = ''
-        Invoke-UiIdle
+        Test-VisualStates $ui.BtnDetailDone $common
+        Save-DebloaterScreenshot (Join-Path $dir 'detail.png')
+        Invoke-TestClick $ui.BtnDetailDone
+        if ($script:DetailOpen) { throw 'Done did not close the sheet.' }
+
+        # A tile with a change that is in place already lists it too, with a green tick.
+        # A demo has none: everything there is still to do.
+        $mixed = @(Find-Visuals $ui.TileGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.DoneParts.Count -gt 0 -and $_.DataContext.Parts.Count -gt 0 }) | Select-Object -First 1
+        if ($mixed) {
+            $arrow = @(Find-Visuals $mixed ([Windows.Controls.Button]) | Where-Object { [string]$_.Tag -eq 'open' }) | Select-Object -First 1
+            Invoke-TestClick $arrow
+            if ($ui.DetailParts.Items.Count -ne ($mixed.DataContext.Parts.Count + $mixed.DataContext.DoneParts.Count)) { throw 'The sheet does not list the changes that are in place already.' }
+            Save-DebloaterScreenshot (Join-Path $dir 'detail-done.png')
+            Invoke-TestClick $ui.BtnDetailDone
+        }
+
+        # Clear and Select all on a page of tiles.
+        Invoke-TestClick $ui.BtnTilesNone
+        if (@(Get-SelectedIds | Where-Object { $script:ById[$_].Page -eq 'privacy' }).Count -ne 0) { throw 'Clear did not untick the tiles.' }
+        if ($tile.IsChecked -ne $false) { throw 'Clear did not untick a tile on screen.' }
+        Invoke-TestClick $ui.BtnTilesAll
+        if (@(Get-SelectedIds | Where-Object { $script:ById[$_].Page -eq 'privacy' }).Count -ne @(Get-TodoItems 'privacy').Count) { throw 'Select all picked the wrong number of changes on the tiles.' }
         # Back to how the page was.
-        Set-ItemsSelected @($partIds | ForEach-Object { $script:ById[$_] }) $false
-        Set-ItemsSelected @($wasTicked | ForEach-Object { $script:ById[$_] }) $true
+        Set-ItemsSelected @(Get-TodoItems 'privacy') $false
+        Set-ItemsSelected @($pageBefore | ForEach-Object { $script:ById[$_] }) $true
 
         Select-TestNav 'apps'
 
@@ -3456,6 +3639,9 @@ function Invoke-DebloaterSelfTest {
         Save-DebloaterScreenshot (Join-Path $dir ('home-' + $wanted + '.png'))
         Select-TestNav 'ads'
         Save-DebloaterScreenshot (Join-Path $dir ('page-ads-' + $wanted + '.png'))
+        # The tiles once their changes are in place, in the other theme.
+        Select-TestNav 'privacy'
+        Save-DebloaterScreenshot (Join-Path $dir ('tiles-done-' + $wanted + '.png'))
 
         Select-TestNav 'settings'
         $languageRow = @(Find-Visuals $ui.LangChoices ([Windows.Controls.Button]) | Where-Object { $_.DataContext.Id -eq 'tr' })[0]
@@ -3513,6 +3699,7 @@ function Show-DebloaterWindow {
     $script:LastApplied = $null
     $script:AppliedIds = @{}
     $script:AppliedWhen = @{}
+    $script:DetailOpen = $false
     $script:DemoDone = @{}
     $script:Lanes = New-Collection
     $script:LaneByItem = @{}
@@ -3551,6 +3738,9 @@ function Show-DebloaterWindow {
         'PickSavedLabel', 'PickSaved', 'BtnPickSave', 'BtnPickOpen',
         'BtnBack', 'ListOrb', 'ListTitle', 'ListIntro', 'SearchBox', 'BtnSelectAll', 'BtnSelectNone', 'ListScroll', 'ListGroups',
         'ListEmpty', 'ListEmptyBadge', 'ListEmptyGlyph', 'ListEmptyTitle', 'ListEmptyText', 'DoneLabel', 'DoneCard', 'DoneItems',
+        'ListTools', 'TileArea', 'TileGroups', 'BtnTilesAll', 'BtnTilesNone',
+        'DetailOverlay', 'DetailSheet', 'DetailIcon', 'DetailTitle', 'DetailLevel', 'DetailDots', 'DetailDot2', 'DetailDot3', 'DetailText',
+        'DetailParts', 'DetailRecommended', 'DetailRecommendedText', 'DetailAdmin', 'DetailAdminText', 'BtnDetailDone',
         'BtnDebloatSmall', 'BarTitle', 'BarSub',
         'ProgressEyebrow', 'ProgressTitle', 'ProgressCount', 'ProgressBar', 'ProgressNote', 'ProgressLanes', 'ProgressFeed', 'ProgressIntro',
         'ProgressButtons', 'BtnProgressDetails', 'BtnProgressDone',
@@ -3719,6 +3909,22 @@ function Show-DebloaterWindow {
     $ui.LinkSupport.Add_Click({ Invoke-Guarded { Start-Process 'mailto:support@coursion.studio' } })
 
     $click = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+    # A page of tiles: its own two buttons, the arrow on a tile, and the sheet it opens.
+    $ui.BtnTilesAll.Add_Click({ Invoke-Guarded { Set-ItemsSelected @($script:PageVms.Keys | ForEach-Object { $script:ById[$_] }) $true } })
+    $ui.BtnTilesNone.Add_Click({ Invoke-Guarded { Set-ItemsSelected @(Get-TodoItems $script:CurrentPage) $false } })
+    $ui.TileGroups.AddHandler($click, [Windows.RoutedEventHandler] {
+        param($s, $e)
+        Invoke-Guarded {
+            $source = $e.OriginalSource
+            if ($source -is [Windows.Controls.Button] -and [string]$source.Tag -eq 'open') { Show-Detail $source.DataContext }
+        }
+    })
+    $ui.BtnDetailDone.Add_Click({ Invoke-Guarded { Hide-Detail } })
+    $ui.DetailOverlay.Add_MouseLeftButtonDown({
+        param($s, $e)
+        # Anywhere but on the sheet itself.
+        Invoke-Guarded { if ($e.OriginalSource -eq $script:Ui.DetailOverlay) { Hide-Detail } }
+    })
     $ui.HomeCards.AddHandler($click, [Windows.RoutedEventHandler] {
         param($s, $e)
         Invoke-Guarded { $context = $e.OriginalSource.DataContext; if ($context -and $context.Id) { Show-Page ([string]$context.Id) } }
