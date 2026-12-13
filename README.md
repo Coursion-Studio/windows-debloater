@@ -105,6 +105,7 @@ No promises about speed, memory or disk space: none of that has been measured. W
 | 📋 **Saved selections** | Save what you ticked under a name, switch between selections on the overview, and take one to another PC as a small file. |
 | ↩️ **Revert** | Undo a whole run: settings go back to the values they had, services and scheduled tasks are switched back on, firewall rules are removed, the apps it removed come back, and OneDrive is installed again. |
 | 🕵️ **Privacy in three levels** | Settings first, then the service and the tasks that send, then Windows' own firewall. The two deeper levels are never ticked for you. Each category is a tile that says what ticking it does; its arrow opens the single changes, each with a tick of its own. |
+| 🧾 **Proof** | Every area has a **Proof** list: each change with what Windows itself says about it right now, such as the value of a setting, whether a service runs, whether a task is enabled or a firewall rule is there. After a run the tool reads Windows back and says whether every change is in place. |
 | 🔍 **Nothing hidden** | Every item says what it changes: the exact app package, registry value, service, scheduled task or firewall rule. The complete list is in [docs/changes.md](docs/changes.md), and the code is all here. |
 | 📦 **Only what is there** | It looks at your PC first and lists only the apps and settings it actually finds. |
 | 🛡️ **Careful with OneDrive** | Online-only files are downloaded first, your folders are copied back, and nothing is deleted. Work and school accounts are left alone. |
@@ -146,6 +147,13 @@ While it works, each area is a lane that fills up. Afterwards the overview shows
   <img src="docs/img/home-done.png" width="49%" alt="The overview after debloating">
 </p>
 
+When a run ends, Windows is read back and the screen says whether every change is in place. **Proof**, there and on every area, lists each change with what Windows says about it now.
+
+<p align="center">
+  <img src="docs/img/checked.png" width="49%" alt="A finished run: Windows was read back, all 52 changes are in place">
+  <img src="docs/img/proof.png" width="49%" alt="The proof list of Privacy: each change with the value read from Windows, 12 of 26 in place">
+</p>
+
 Revert says what comes back before it starts, and a newer version announces itself in the top bar.
 
 <p align="center">
@@ -161,7 +169,7 @@ Revert says what comes back before it starts, and a newer version announces itse
 | Go back to the recommended selection | <kbd>Ctrl</kbd>+<kbd>R</kbd> |
 | Tick everything in the current area | <kbd>Ctrl</kbd>+<kbd>A</kbd> |
 | Search the current area | <kbd>Ctrl</kbd>+<kbd>F</kbd> |
-| Close the confirmation or the list of selections, clear the search box, or return to the overview | <kbd>Esc</kbd> |
+| Close the confirmation, the proof list or the list of selections, clear the search box, or return to the overview | <kbd>Esc</kbd> |
 
 ## ❓ FAQ
 
@@ -171,6 +179,16 @@ Revert says what comes back before it starts, and a newer version announces itse
 Yes. Press **Revert** on the overview after a run, or open **History** and press **Revert** on any earlier run. Settings always go back to the values they had. A service starts the way it did before, a scheduled task is enabled again, and a firewall rule the tool added is removed. Apps come back from the copy Windows itself keeps; if Windows no longer has one, History has a link to that app in the Microsoft Store. OneDrive is installed again, but your folders are not moved back into it: that is yours to choose in OneDrive after signing in.
 
 One thing does not come back: when you turn off Recall, Windows deletes the snapshots it had saved. The tool says so before you confirm.
+</details>
+
+<details>
+<summary><b>How do I know the changes are really in place?</b></summary>
+
+Open an area and press **Proof**. The list shows every change of that area with what Windows itself says at that moment: the value of each setting, whether an app is installed, whether a service runs and how it starts, whether a scheduled task is enabled, whether a firewall rule is there and blocking. It is read from Windows when you open it, not taken from what the tool did. **Check again** reads it once more, and **Copy as text** puts the list on the clipboard with the full names, so you can keep it or compare it with what `regedit`, `services.msc` or `Get-NetFirewallRule` show.
+
+After a run that changed something, the tool reads Windows back by itself and says how many of the changes are in place.
+
+A dry run and the demo change nothing, so they prove nothing: the top bar says **Dry run** or **Demo** while one is on. And the proof shows that the switches are set. It does not watch the network, so it cannot show what Windows sends.
 </details>
 
 <details>

@@ -501,6 +501,125 @@ Check 'the real services, tasks and firewall are read without changing them' {
     Assert (Get-DebloaterSystemInfo 'TestFile' '%SystemRoot%\System32\svchost.exe') 'svchost.exe was not found'
 }
 
+# ---------------------------------------------------------------- Proof
+
+Check 'the proof follows the PC: not in place before a run, in place after it, and not in place again after revert' {
+    New-PretendedPc
+    try {
+        # Three services, two tasks and two rules that this PC has. What it has not says nothing.
+        $before = @(Get-DebloaterItemEvidence $pretendedItem)
+        Assert ($before.Count -eq 7) "expected 7 lines of proof, got $($before.Count)"
+        # Only the task that was off already is the way the tool would set it.
+        Assert (@($before | Where-Object { $_.Ok }).Count -eq 1) 'before the run more than the one task counts as in place'
+        Assert (-not (Get-DebloaterProof @($pretendedItem))[$pretendedItem.Id].Ok) 'the item counts as in place before the run'
+
+        $journal = New-Object System.Collections.ArrayList
+        [void](Invoke-DebloaterItem $pretendedItem 'Admin' $null $false $journal)
+        $after = @(Get-DebloaterItemEvidence $pretendedItem)
+        Assert ($after.Count -eq 7 -and @($after | Where-Object { -not $_.Ok }).Count -eq 0) 'after the run not every line of proof is in place'
+        Assert ((Get-DebloaterProof @($pretendedItem))[$pretendedItem.Id].Ok) 'the item does not count as in place after the run'
+
+        # The proof is read from the PC, not from the run: a rule switched off by hand shows.
+        $script:Pc.Rules['Windows Debloater: Sender'].Active = $false
+        Assert (@(Get-DebloaterItemEvidence $pretendedItem | Where-Object { -not $_.Ok }).Count -eq 1) 'a rule that was switched off still counts as proof'
+        Assert (-not (Get-DebloaterProof @($pretendedItem))[$pretendedItem.Id].Ok) 'an item with a rule switched off counts as in place'
+        $script:Pc.Rules['Windows Debloater: Sender'].Active = $true
+        # So does a service that someone set back to start by itself.
+        $script:Pc.Services.Idle.Start = 'Manual'
+        Assert (@(Get-DebloaterItemEvidence $pretendedItem | Where-Object { -not $_.Ok }).Count -eq 1) 'a service that starts again still counts as proof'
+        $script:Pc.Services.Idle.Start = 'Disabled'
+
+        $file = Join-Path $env:TEMP ('debloater-journal-' + [guid]::NewGuid().ToString('N') + '.json')
+        try {
+            Write-DebloaterJson $journal.ToArray() $file
+            $entries = @(Read-DebloaterJson $file)
+            for ($i = $entries.Count - 1; $i -ge 0; $i--) { [void](Undo-DebloaterEntry $entries[$i]) }
+        } finally {
+            if (Test-Path $file) { Remove-Item -LiteralPath $file -Force }
+        }
+        Assert (@(Get-DebloaterItemEvidence $pretendedItem | Where-Object { $_.Ok }).Count -eq 1) 'after revert the proof still says in place'
+
+        $absent = New-PretendedItem -Services 'NotOnThisPc' -Tasks '\Microsoft\Windows\Test\Missing' -Programs 'gone.exe'
+        Assert (@(Get-DebloaterItemEvidence $absent).Count -eq 0) 'there is proof about things this PC does not have'
+        Assert (-not (Get-DebloaterProof @($absent)).ContainsKey($absent.Id)) 'an item that says nothing about this PC is in the proof'
+    } finally { Set-DebloaterSystem $null }
+}
+
+Check 'the proof of a setting is the value Windows holds: missing, different, or the one the tool sets' {
+    Reset-Scratch
+    try {
+        # One value is there but different, two are not there at all.
+        $lines = @(Get-DebloaterItemEvidence $scratchItem)
+        Assert ($lines.Count -eq 3 -and @($lines | Where-Object { $_.Ok }).Count -eq 0) 'a setting counts as in place before it is set'
+        Assert ($lines[0].Text -eq 'Existing = 5, not 0') "a different value should be shown with the wanted one, got: $($lines[0].Text)"
+        Assert ($lines[1].Text -eq 'Fresh not set') "a missing value should say so, got: $($lines[1].Text)"
+        Assert ($lines[0].Detail -eq 'HKCU\Software\DebloaterSelfTest\Key\Existing = 5, not 0') "the full name is not in the detail: $($lines[0].Detail)"
+
+        $journal = New-Object System.Collections.ArrayList
+        [void](Invoke-DebloaterItem $scratchItem 'User' $null $false $journal)
+        $lines = @(Get-DebloaterItemEvidence $scratchItem)
+        Assert (@($lines | Where-Object { -not $_.Ok }).Count -eq 0) 'the settings do not count as in place after they were set'
+        Assert ($lines[0].Text -eq 'Existing = 0' -and $lines[1].Text -eq 'Fresh = 1') 'the proof does not show the values that were set'
+
+        # Changed by hand afterwards: the proof follows Windows, not the run.
+        [void](New-ItemProperty -Path "$scratchKey\Key" -Name 'Fresh' -Value 0 -PropertyType DWord -Force)
+        Assert (-not (Get-DebloaterProof @($scratchItem))[$scratchItem.Id].Ok) 'a value changed by hand still counts as in place'
+
+        # A value Windows treats the same when it is missing counts without being there.
+        $same = [pscustomobject]@{
+            Id = 'test.same'; Kind = 'tweak'; Page = 'ads'; Group = 'tips'; Recommended = $false
+            Title = ''; NoteKey = ''; Packages = @(); Actions = @()
+            Registry = @([pscustomobject]@{ Path = 'HKCU\Software\DebloaterSelfTest\Key'; Name = 'NeverThere'; Value = 0; Type = 'DWord'; Admin = $false; AbsentOk = $true })
+        }
+        $line = @(Get-DebloaterItemEvidence $same)[0]
+        Assert ($line.Ok -and $line.Text -eq 'NeverThere not set, the same as 0') "a missing value that counts should say so, got: $($line.Text)"
+    } finally {
+        if (Test-Path $scratchKey) { Remove-Item -Path $scratchKey -Recurse -Force }
+    }
+}
+
+Check 'the proof and the scan agree about every change, on this PC' {
+    # Both only look. The scan decides what the pages show, the proof what the list shows.
+    $state = Get-DebloaterState -Catalog $catalog
+    $proof = Get-DebloaterProof $catalog
+    $withProof = 0
+    foreach ($item in $catalog) {
+        $scanned = [string]$state[$item.Id].State
+        if (-not $proof.ContainsKey($item.Id)) {
+            Assert ($scanned -eq 'absent') "$($item.Id) is listed as $scanned but there is no proof for it"
+            continue
+        }
+        $withProof++
+        Assert ($proof[$item.Id].Ok -eq ($scanned -ne 'todo')) "$($item.Id): the scan says $scanned, the proof says in place: $($proof[$item.Id].Ok)"
+        foreach ($line in $proof[$item.Id].Lines) {
+            Assert ([string]$line.Text -and [string]$line.Detail) "$($item.Id) has an empty line of proof"
+        }
+    }
+    Assert ($withProof -gt 40) "only $withProof changes have any proof"
+}
+
+Check 'the proof has its words in every language, for a change that is in place and for one that is not' {
+    try {
+        foreach ($code in $languages.Keys) {
+            Initialize-DebloaterLanguage $code
+            foreach ($item in $catalog) {
+                foreach ($pretend in 'done', 'todo') {
+                    foreach ($line in @(Get-DebloaterItemEvidence $item $null $pretend)) {
+                        # A text that is missing comes back as its own key.
+                        Assert ($line.Text -notmatch 'proof\.') "$code / $($item.Id): no words for $($line.Text)"
+                        Assert ($line.Detail -notmatch 'proof\.') "$code / $($item.Id): no words for $($line.Detail)"
+                        Assert ($line.Ok -eq ($pretend -eq 'done')) "$($item.Id): the made-up proof for '$pretend' says the opposite"
+                    }
+                }
+            }
+        }
+    } finally { Initialize-DebloaterLanguage 'en' }
+    # Every way a service can be set to start has its words too.
+    foreach ($start in 'auto', 'delayedauto', 'manual', 'disabled') {
+        Assert ($languages['en'].ContainsKey('proof.start.' + $start)) "no words for a service that starts as $start"
+    }
+}
+
 # ---------------------------------------------------------------- Workers and window (dry run)
 
 $temp = Join-Path $env:TEMP ('debloater-test-' + [guid]::NewGuid().ToString('N'))

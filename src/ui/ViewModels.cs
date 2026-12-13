@@ -201,6 +201,32 @@ namespace Debloater.Ui
         public ObservableCollection<ItemVm> Items { get; private set; }
     }
 
+    // One change in the proof list: its name, what Windows says about it right now, and
+    // whether that is the way the tool would set it.
+    public class ProofLineVm
+    {
+        public string Title { get; set; }
+        public string Value { get; set; }
+        // Every single thing behind the change, one to a line, for the pointer to show.
+        public string Tip { get; set; }
+        public bool Ok { get; set; }
+        // True under a heading with a picture, so that the line starts under its name.
+        public bool Indent { get; set; }
+    }
+
+    // A heading of the proof list with the changes under it.
+    public class ProofGroupVm
+    {
+        public ProofGroupVm() { Lines = new ObservableCollection<ProofLineVm>(); }
+        public string Title { get; set; }
+        public object Icon { get; set; }
+        public bool HasIcon { get { return Icon != null; } }
+        // "3 of 4", and whether that is all of them.
+        public string CountText { get; set; }
+        public bool AllOk { get; set; }
+        public ObservableCollection<ProofLineVm> Lines { get; private set; }
+    }
+
     // A page's icon and name, for the top bar buttons and the heading of the page.
     public class NavVm : IconVm
     {

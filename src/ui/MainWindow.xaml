@@ -2165,6 +2165,51 @@
       </Setter>
     </Style>
 
+    <!-- ============================================================ Proof -->
+
+    <!-- One change in the proof list: a tick or a dash, its name, and what Windows says. -->
+    <DataTemplate x:Key="ProofLineTemplate">
+      <DockPanel Margin="13,5,16,5" Background="Transparent" ToolTip="{Binding Tip}" ToolTipService.ShowDuration="30000">
+        <TextBlock x:Name="Value" DockPanel.Dock="Right" Text="{Binding Value}" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                   Foreground="{DynamicResource Text4}" VerticalAlignment="Center" Margin="14,0,0,0"/>
+        <Border DockPanel.Dock="Left" Width="33" Visibility="{Binding Indent, Converter={StaticResource BoolVis}}"/>
+        <TextBlock x:Name="Mark" DockPanel.Dock="Left" Style="{StaticResource Icon}" Text="&#xE738;" FontSize="10" Width="16" TextAlignment="Center"
+                   Foreground="{DynamicResource Text4}" Margin="0,0,10,0"/>
+        <TextBlock Text="{Binding Title}" FontSize="12.5" Foreground="{DynamicResource Text2}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding Ok}" Value="True">
+          <Setter TargetName="Mark" Property="Text" Value="&#xE73E;"/>
+          <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource SuccessFg}"/>
+          <Setter TargetName="Value" Property="Foreground" Value="{DynamicResource SuccessFg}"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- A heading of the proof list: its picture if it has one, its name, how many of its
+         changes are in place, then the changes. -->
+    <DataTemplate x:Key="ProofGroupTemplate">
+      <StackPanel>
+        <Border x:Name="Sep" Style="{StaticResource Rule}"/>
+        <DockPanel Margin="13,11,16,3">
+          <TextBlock x:Name="Count" DockPanel.Dock="Right" Text="{Binding CountText}" FontSize="12" Foreground="{DynamicResource Text3}" VerticalAlignment="Center"/>
+          <Image DockPanel.Dock="Left" Source="{Binding Icon}" Width="22" Height="22" Margin="0,0,11,0" Stretch="Uniform"
+                 RenderOptions.BitmapScalingMode="HighQuality" Visibility="{Binding HasIcon, Converter={StaticResource BoolVis}}"/>
+          <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Text}" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+        <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource ProofLineTemplate}" Focusable="False" Margin="0,0,0,7"/>
+      </StackPanel>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+          <Setter TargetName="Sep" Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding AllOk}" Value="True">
+          <Setter TargetName="Count" Property="Foreground" Value="{DynamicResource SuccessFg}"/>
+        </DataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
   </Window.Resources>
 
   <!-- ================================================================ Layout -->
@@ -2332,15 +2377,17 @@
         <DockPanel x:Name="ListTools" Grid.Row="1" Margin="34,18,34,0">
           <Button x:Name="BtnSelectNone" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"/>
           <Button x:Name="BtnSelectAll" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"/>
+          <Button x:Name="BtnProof" DockPanel.Dock="Right" Style="{StaticResource GhostButton}"/>
           <TextBox x:Name="SearchBox" Style="{StaticResource SearchBox}" Width="290" HorizontalAlignment="Left"/>
         </DockPanel>
         <ScrollViewer x:Name="ListScroll" Grid.Row="2" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Padding="34,0,24,10"
                       Margin="0,8,0,0" Focusable="False">
           <StackPanel>
-            <!-- A page of tiles has no search box. Its two buttons stand in line with the first label. -->
+            <!-- A page of tiles has no search box. Its buttons stand in line with the first label. -->
             <Grid x:Name="TileArea" Visibility="Collapsed">
               <ItemsControl x:Name="TileGroups" ItemTemplate="{StaticResource TileGroupTemplate}" Focusable="False"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,-4,0">
+                <Button x:Name="BtnTilesProof" Style="{StaticResource GhostButton}"/>
                 <Button x:Name="BtnTilesAll" Style="{StaticResource GhostButton}"/>
                 <Button x:Name="BtnTilesNone" Style="{StaticResource GhostButton}"/>
               </StackPanel>
@@ -2390,8 +2437,21 @@
         <Grid Grid.Row="1">
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
           </Grid.RowDefinitions>
+          <!-- After a run that changed something, Windows is read back: this line says
+               whether every change is in place, and leads to the proof. -->
+          <Border x:Name="ProgressCheck" Grid.Row="1" Margin="34,8,34,0" CornerRadius="10" Padding="15,0,5,0" MinHeight="42" Visibility="Collapsed"
+                  Background="{DynamicResource SuccessBg}" BorderBrush="{DynamicResource SuccessLine}" BorderThickness="1">
+            <DockPanel>
+              <Button x:Name="BtnCheckProof" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ProgressCheckGlyph" DockPanel.Dock="Left" Style="{StaticResource Icon}" Text="&#xEA18;" FontSize="15"
+                         Foreground="{DynamicResource SuccessFg}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+              <TextBlock x:Name="ProgressCheckText" FontSize="13" Foreground="{DynamicResource Text2}" VerticalAlignment="Center"
+                         TextWrapping="Wrap" Margin="0,10,0,10"/>
+            </DockPanel>
+          </Border>
           <!-- Tag holds the number of columns, so one or two lanes do not stretch across the window. -->
           <ItemsControl x:Name="ProgressLanes" ItemTemplate="{StaticResource LaneTemplate}" Margin="34,28,22,6"
                         Height="292" VerticalAlignment="Top" Focusable="False">
@@ -2403,7 +2463,7 @@
           </ItemsControl>
           <!-- What has just been done, newest on top. It takes whatever height is left and
                is cut off there, so a small window simply shows fewer lines. -->
-          <Border Grid.Row="1" ClipToBounds="True" Margin="38,12,34,0" MaxHeight="116" VerticalAlignment="Top">
+          <Border Grid.Row="2" ClipToBounds="True" Margin="38,12,34,0" MaxHeight="116" VerticalAlignment="Top">
             <ItemsControl x:Name="ProgressFeed" ItemTemplate="{StaticResource FeedTemplate}" Focusable="False" VerticalAlignment="Top">
               <ItemsControl.RenderTransform>
                 <TranslateTransform Y="0"/>
@@ -2626,6 +2686,48 @@
               </Border>
             </StackPanel>
             <Button x:Name="BtnDetailDone" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right" Margin="0"/>
+          </Grid>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- The proof list: every change of an area, or of a run, with what Windows itself
+         says about it right now. It lies over the page the way the other sheets do. -->
+    <Grid x:Name="ProofOverlay" Visibility="Collapsed" Background="{DynamicResource Dim}" Panel.ZIndex="10">
+      <Border x:Name="ProofSheet" Width="760" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="16" Padding="24,22,24,20"
+              Background="{DynamicResource Sheet}" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+              RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform>
+          <TransformGroup>
+            <ScaleTransform ScaleX="1" ScaleY="1"/>
+            <TranslateTransform Y="0"/>
+          </TransformGroup>
+        </Border.RenderTransform>
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="40" ShadowDepth="14" Direction="270" Opacity="0.5" Color="#000000"/>
+        </Border.Effect>
+        <StackPanel>
+          <DockPanel>
+            <Viewbox x:Name="ProofOrbBox" DockPanel.Dock="Left" Width="52" Height="52" Margin="0,0,15,0">
+              <ContentPresenter x:Name="ProofOrb" ContentTemplate="{StaticResource IconTemplate}"/>
+            </Viewbox>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="ProofTitle" Style="{StaticResource PageTitle}" FontSize="20"/>
+              <TextBlock x:Name="ProofRead" Style="{StaticResource Caps}" Margin="1,5,0,0"/>
+            </StackPanel>
+          </DockPanel>
+          <TextBlock x:Name="ProofSummary" Style="{StaticResource PageIntro}" FontSize="13" Margin="0,14,0,14" LineHeight="19"/>
+          <Border CornerRadius="9" Background="{DynamicResource Well}" BorderBrush="{DynamicResource RuleFill}" BorderThickness="1">
+            <ScrollViewer x:Name="ProofScroll" Height="372" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+              <ItemsControl x:Name="ProofGroups" ItemTemplate="{StaticResource ProofGroupTemplate}" Focusable="False"/>
+            </ScrollViewer>
+          </Border>
+          <Grid Margin="0,16,0,0">
+            <Button x:Name="BtnProofCopy" Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Margin="-11,0,0,0"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+              <Button x:Name="BtnProofAgain" Style="{StaticResource SecondaryButton}"/>
+              <Button x:Name="BtnProofDone" Style="{StaticResource SecondaryButton}"/>
+            </StackPanel>
           </Grid>
         </StackPanel>
       </Border>

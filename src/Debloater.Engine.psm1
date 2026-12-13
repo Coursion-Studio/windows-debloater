@@ -1107,6 +1107,138 @@ function Get-DebloaterState {
     return $state
 }
 
+# ================================================================ Proof
+#
+# What Windows itself says, right now, about each thing an item changes: the value of a
+# setting, whether an app is installed, whether a service runs and how it starts,
+# whether a task is enabled, whether a firewall rule is there. Nothing here is taken
+# from what the tool did or remembers. Each line has a Text for the screen, a Detail
+# with the full name for a list that is copied, and Ok: whether it is the way the tool
+# would set it.
+#
+# $Installed is the table of installed apps, so that a whole list asks Windows for it
+# once. $Pretend, 'done' or 'todo', makes up the lines without reading the PC: a demo
+# shows the proof of what it pretended.
+function Get-DebloaterItemEvidence {
+    param($Item, $Installed, [string]$Pretend)
+    $lines = New-Object System.Collections.ArrayList
+    $pretendDone = ($Pretend -eq 'done')
+    # An item that has none of a kind may hold nothing there at all, which is skipped.
+
+    foreach ($name in @($Item.Packages | Where-Object { $_ })) {
+        if ($Pretend) { $there = -not $pretendDone }
+        else {
+            if ($null -eq $Installed) { $Installed = Get-DebloaterInstalledPackages }
+            $there = $Installed.ContainsKey(([string]$name).ToLowerInvariant())
+        }
+        $text = Get-DebloaterText 'proof.app.no'
+        if ($there) { $text = Get-DebloaterText 'proof.app.yes' }
+        [void]$lines.Add([pscustomobject]@{ Text = $text; Detail = ([string]$name + ': ' + $text); Ok = (-not $there) })
+    }
+
+    foreach ($entry in @($Item.Registry | Where-Object { $_ })) {
+        $exists = $pretendDone
+        $value = $entry.Value
+        $absentOk = [bool]$entry.AbsentOk
+        if (-not $Pretend) {
+            $current = Get-DebloaterRegValue (Resolve-DebloaterRegPath $entry.Path $null) $entry.Name
+            $exists = [bool]$current.Exists
+            $value = $current.Value
+        } elseif (-not $pretendDone) {
+            # A made-up PC that still has this to do: the value is simply not there.
+            $absentOk = $false
+        }
+        $where = $entry.Path + '\'
+        if ($exists) {
+            $ok = ("$value" -eq "$($entry.Value)")
+            # A value that is there but different is shown with the one the tool would set.
+            if ($ok) { $text = Get-DebloaterText 'proof.reg' $entry.Name, "$value" }
+            else { $text = Get-DebloaterText 'proof.reg.other' $entry.Name, "$value", "$($entry.Value)" }
+        } elseif ($absentOk) {
+            # Windows behaves the same without the value as with it set this way.
+            $text = Get-DebloaterText 'proof.reg.same' $entry.Name, "$($entry.Value)"
+            $ok = $true
+        } else {
+            $text = Get-DebloaterText 'proof.reg.absent' $entry.Name
+            $ok = $false
+        }
+        [void]$lines.Add([pscustomobject]@{ Text = $text; Detail = ($where + $text); Ok = $ok })
+    }
+
+    foreach ($action in @($Item.Actions | Where-Object { $_ })) {
+        # The lock screen picture cannot be read back, so it has no line.
+        if ($action -eq 'SetLockScreenPicture') { continue }
+        $result = $Pretend
+        if (-not $Pretend) { $result = Test-DebloaterAction $action }
+        if ($result -notin 'todo', 'done', 'absent') { continue }
+        $ok = ($result -ne 'todo')
+        $word = 'no'
+        if ($ok) { $word = 'yes' }
+        $text = Get-DebloaterText ('proof.action.' + $action + '.' + $word)
+        [void]$lines.Add([pscustomobject]@{ Text = $text; Detail = $text; Ok = $ok })
+    }
+
+    foreach ($name in @($Item.Services | Where-Object { $_ })) {
+        if ($Pretend) {
+            $info = [pscustomobject]@{ Start = 'Auto'; Running = $true }
+            if ($pretendDone) { $info = [pscustomobject]@{ Start = 'Disabled'; Running = $false } }
+        } else {
+            $info = Get-DebloaterSystemInfo 'GetService' $name
+            if (-not $info -or $info.Start -eq 'Other') { continue }
+        }
+        $run = Get-DebloaterText 'proof.service.stopped'
+        if ($info.Running) { $run = Get-DebloaterText 'proof.service.running' }
+        $text = Get-DebloaterText 'proof.service' $name, $run, (Get-DebloaterText ('proof.start.' + ([string]$info.Start).ToLowerInvariant()))
+        [void]$lines.Add([pscustomobject]@{ Text = $text; Detail = $text; Ok = ($info.Start -eq 'Disabled') })
+    }
+
+    foreach ($path in @($Item.Tasks | Where-Object { $_ })) {
+        if ($Pretend) { $enabled = -not $pretendDone }
+        else {
+            $info = Get-DebloaterSystemInfo 'GetTask' $path
+            if (-not $info) { continue }
+            $enabled = [bool]$info.Enabled
+        }
+        $key = 'proof.task.off'
+        if ($enabled) { $key = 'proof.task.on' }
+        [void]$lines.Add([pscustomobject]@{
+            Text = (Get-DebloaterText $key (Get-DebloaterTaskName $path)); Detail = (Get-DebloaterText $key $path); Ok = (-not $enabled)
+        })
+    }
+
+    foreach ($rule in @($Item.Firewall | Where-Object { $_ })) {
+        $target = $rule.Service
+        if (-not $target) { $target = (Split-Path -Leaf $rule.Program) }
+        if ($Pretend) {
+            $key = 'proof.rule.none'
+            if ($pretendDone) { $key = 'proof.rule.on' }
+        } else {
+            if (-not (Test-DebloaterFirewallTarget $rule)) { continue }
+            $current = Get-DebloaterSystemInfo 'GetRule' $rule.Name
+            $key = 'proof.rule.none'
+            if ($current -and $current.Active) { $key = 'proof.rule.on' } elseif ($current) { $key = 'proof.rule.off' }
+        }
+        [void]$lines.Add([pscustomobject]@{
+            Text = (Get-DebloaterText $key $target); Detail = (Get-DebloaterText $key $rule.Name); Ok = ($key -eq 'proof.rule.on')
+        })
+    }
+    return $lines.ToArray()
+}
+
+# The proof for a list of items: for each one that says anything about this PC, its
+# lines and whether all of them are the way the tool would set them.
+function Get-DebloaterProof {
+    param($Items, $Installed)
+    $proof = @{}
+    foreach ($item in @($Items)) {
+        if ($null -eq $Installed -and @($item.Packages).Count -gt 0) { $Installed = Get-DebloaterInstalledPackages }
+        $lines = @(Get-DebloaterItemEvidence $item $Installed)
+        if ($lines.Count -eq 0) { continue }
+        $proof[$item.Id] = [pscustomobject]@{ Lines = $lines; Ok = (@($lines | Where-Object { -not $_.Ok }).Count -eq 0) }
+    }
+    return $proof
+}
+
 # ================================================================ Apply
 
 # Applies the part of one item that belongs to the given worker and returns messages.

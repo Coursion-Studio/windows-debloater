@@ -957,6 +957,8 @@ function Build-List {
     $ui.SearchBox.Tag = T 'list.search'
     $ui.BtnSelectAll.Content = T 'list.selectall'
     $ui.BtnSelectNone.Content = T 'list.clear'
+    $ui.BtnProof.Content = T 'proof.button'
+    $ui.BtnTilesProof.Content = T 'proof.button'
     $ui.BtnDebloatSmall.Content = T 'btn.debloat'
 
     if ($page.Tiles) { Build-Tiles $page; return }
@@ -1163,6 +1165,369 @@ function Hide-Detail {
     Start-Motion $overlay ([Windows.UIElement]::OpacityProperty) 0 160 -Keep -Then {
         if (-not $script:DetailOpen) { $script:Ui.DetailOverlay.Visibility = 'Collapsed' }
     }
+}
+
+# ================================================================ Proof
+#
+# The proof list: what Windows itself says, right now, about every change of an area, or
+# of the run that has just finished. It is read afresh each time the list opens and each
+# time "Check again" is pressed, and never taken from what the tool did or remembers.
+
+# The proof for a list of items, read here and now, as a table of item id -> lines.
+function Read-ProofNow {
+    param($Items)
+    $proof = @{}
+    $read = Get-DebloaterProof $Items
+    foreach ($key in @($read.Keys)) { $proof[[string]$key] = @($read[$key].Lines) }
+    return $proof
+}
+
+# Reads the proof for the given items and hands it to $Then, with the ids it was read
+# for. A real PC is read on another thread, since asking Windows which apps are
+# installed takes a moment. A demo makes the lines up from what it has pretended.
+function Start-ProofScan {
+    param([string[]]$Ids, [scriptblock]$Then)
+    if ($script:ProofJob) { return }
+    $items = @($Ids | ForEach-Object { $script:ById[$_] } | Where-Object { $_ })
+    if ($script:Demo) {
+        $proof = @{}
+        foreach ($item in $items) {
+            $pretend = 'todo'
+            if ($script:State[$item.Id].State -ne 'todo') { $pretend = 'done' }
+            $lines = @(Get-DebloaterItemEvidence $item $null $pretend)
+            if ($lines.Count -gt 0) { $proof[$item.Id] = $lines }
+        }
+        & $Then $proof $Ids
+        return
+    }
+    $shell = $null
+    try {
+        $shell = [powershell]::Create()
+        [void]$shell.AddScript({
+            param($ModulePath, $Language, $Ids)
+            Import-Module $ModulePath -Force
+            Initialize-DebloaterLanguage $Language
+            $byId = @{}
+            foreach ($item in @(Get-DebloaterCatalog)) { $byId[$item.Id] = $item }
+            $proof = Get-DebloaterProof @($Ids | ForEach-Object { $byId[$_] } | Where-Object { $_ })
+            $result = @{}
+            foreach ($key in @($proof.Keys)) {
+                $lines = New-Object System.Collections.ArrayList
+                foreach ($line in @($proof[$key].Lines)) {
+                    [void]$lines.Add(@{ Text = [string]$line.Text; Detail = [string]$line.Detail; Ok = [bool]$line.Ok })
+                }
+                $result[[string]$key] = $lines.ToArray()
+            }
+            $result
+        }.ToString()).AddArgument((Join-Path $PSScriptRoot 'Debloater.Engine.psm1')).AddArgument((Get-DebloaterLanguage)).AddArgument([string[]]$Ids)
+        $handle = $shell.BeginInvoke()
+    } catch {
+        if ($shell) { $shell.Dispose() }
+        & $Then (Read-ProofNow $items) $Ids
+        return
+    }
+    $timer = New-Object Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(40)
+    $script:ProofJob = @{ Shell = $shell; Handle = $handle; Timer = $timer; Then = $Then; Items = $items; Ids = $Ids }
+    $timer.Add_Tick({
+        Invoke-Guarded {
+            $job = $script:ProofJob
+            if (-not $job -or -not $job.Handle.IsCompleted) { return }
+            $job.Timer.Stop()
+            $script:ProofJob = $null
+            $result = $null
+            $failed = $false
+            try { $result = @($job.Shell.EndInvoke($job.Handle))[0] } catch { $failed = $true }
+            if ($job.Shell.HadErrors -or $result -isnot [hashtable]) { $failed = $true }
+            $job.Shell.Dispose()
+            if ($failed) { $result = Read-ProofNow $job.Items }
+            & $job.Then $result $job.Ids
+        }
+    })
+    $timer.Start()
+}
+
+# The items a proof list is about, in the order of the pages: those of the area that is
+# open, or those of the run that has just finished.
+function Get-ProofScope {
+    param([string]$Kind)
+    $scope = @{ Kind = $Kind; Page = ''; Title = ''; Orb = $null; Items = @(); Ids = @() }
+    $wanted = @{}
+    if ($Kind -eq 'run') {
+        foreach ($step in @($script:Steps)) { $wanted[[string]$step.Id] = $true }
+        $scope.Title = T 'proof.title.run'
+    } else {
+        $scope.Page = [string]$script:CurrentPage
+        foreach ($item in $script:Catalog) { if ($item.Page -eq $scope.Page) { $wanted[$item.Id] = $true } }
+        $scope.Title = T 'proof.title' (T ('nav.' + $scope.Page))
+        $scope.Orb = $script:NavById[$scope.Page].PSObject.BaseObject
+    }
+    $items = @()
+    foreach ($pageId in $script:CategoryIds) {
+        foreach ($groupId in (Get-Page $pageId).Groups) {
+            $items += @($script:Catalog | Where-Object { $_.Page -eq $pageId -and $_.Group -eq $groupId -and $wanted[$_.Id] })
+        }
+    }
+    $scope.Items = $items
+    $scope.Ids = [string[]]@($items | ForEach-Object { $_.Id })
+    return $scope
+}
+
+# The heading a change stands under in the proof list: its tile on a page of tiles, its
+# group on a page of rows, and its area in the list of a run.
+function Get-ProofHeading {
+    param($Scope, $Item)
+    if ($Scope.Kind -eq 'run') {
+        return @{ Key = 'page:' + $Item.Page; Title = (T ('nav.' + $Item.Page)); Icon = (Get-AreaIcon $Item.Page) }
+    }
+    if ((Get-Page $Item.Page).Tiles) {
+        return @{ Key = 'row:' + $Item.Row; Title = (Get-DebloaterRowTitle $Item.Row); Icon = (Get-RowIcon $Item.Row) }
+    }
+    return @{ Key = 'group:' + $Item.Group; Title = (T ('group.' + $Item.Page + '.' + $Item.Group)); Icon = $null }
+}
+
+# Says in one line how much of the list is in place, the count in bold.
+function Set-ProofSummary {
+    param([int]$Ok, [int]$Total)
+    $text = $script:Ui.ProofSummary
+    $text.Inlines.Clear()
+    if ($Total -eq 0) { $text.Text = T 'proof.none'; return }
+    if ($Ok -eq $Total) { $strong = TN 'proof.summary.all' $Total } else { $strong = T 'proof.summary.some' $Ok, $Total }
+    $run = New-Object Windows.Documents.Run($strong)
+    $run.FontWeight = [Windows.FontWeights]::SemiBold
+    $run.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'Text')
+    $text.Inlines.Add($run)
+    $text.Inlines.Add((New-Object Windows.Documents.Run(' ' + (T 'proof.summary.tail'))))
+}
+
+# Fills the open list with what has just been read.
+function Set-Proof {
+    param($Proof, $Ids)
+    if (-not $script:ProofOpen) { return }
+    $scope = $script:ProofScope
+    # Read for another list, one that was closed in the meantime: read for this one.
+    if ((@($Ids) -join '|') -ne (@($scope.Ids) -join '|')) { Update-Proof; return }
+    $ui = $script:Ui
+    $now = Get-Date
+    $groups = New-Collection
+    $byKey = @{}
+    $counts = @{}
+    $order = New-Object System.Collections.ArrayList
+    $total = 0
+    $okTotal = 0
+    $text = New-Object System.Collections.ArrayList
+    foreach ($item in $scope.Items) {
+        if (-not $Proof.ContainsKey($item.Id)) { continue }
+        $lines = @($Proof[$item.Id])
+        if ($lines.Count -eq 0) { continue }
+        $heading = Get-ProofHeading $scope $item
+        if (-not $byKey.ContainsKey($heading.Key)) {
+            $group = New-Object Debloater.Ui.ProofGroupVm
+            $group.Title = $heading.Title
+            $group.Icon = $heading.Icon
+            $byKey[$heading.Key] = $group
+            $counts[$heading.Key] = @{ Ok = 0; Total = 0; Text = (New-Object System.Collections.ArrayList) }
+            [void]$order.Add($heading.Key)
+            $groups.Add($group)
+        }
+        $group = $byKey[$heading.Key]
+        $count = $counts[$heading.Key]
+        $bad = @($lines | Where-Object { -not $_.Ok }).Count
+        $line = New-Object Debloater.Ui.ProofLineVm
+        $line.Title = Get-DebloaterItemTitle $item
+        $line.Ok = ($bad -eq 0)
+        if ($lines.Count -eq 1) { $line.Value = [string]$lines[0].Text }
+        else { $line.Value = T 'proof.many' ($lines.Count - $bad), $lines.Count }
+        $line.Tip = (@($lines | ForEach-Object { [string]$_.Detail }) -join "`n")
+        $line.Indent = $group.HasIcon
+        $group.Lines.Add($line)
+        $count.Total++
+        $total++
+        if ($line.Ok) { $count.Ok++; $okTotal++ }
+        # The same line for the list that is copied: every single thing, with its full name.
+        $mark = '[ ]'
+        if ($line.Ok) { $mark = '[x]' }
+        [void]$count.Text.Add($mark + ' ' + $line.Title)
+        foreach ($entry in $lines) { [void]$count.Text.Add('      ' + [string]$entry.Detail) }
+    }
+    foreach ($key in @($byKey.Keys)) {
+        $byKey[$key].CountText = T 'proof.count' $counts[$key].Ok, $counts[$key].Total
+        $byKey[$key].AllOk = ($counts[$key].Ok -eq $counts[$key].Total)
+    }
+    $ui.ProofGroups.ItemsSource = $groups
+    $ui.ProofGroups.UpdateLayout()
+    $ui.ProofScroll.Height = [Math]::Min([double]$script:ProofListMax, [Math]::Max([double]60, [double]$ui.ProofGroups.ActualHeight))
+    Set-ProofSummary $okTotal $total
+    $ui.ProofRead.Text = Format-Caps (T 'proof.read' ($now.ToString('HH:mm:ss')))
+    $ui.BtnProofCopy.IsEnabled = ($total -gt 0)
+    $ui.BtnProofAgain.IsEnabled = $true
+
+    # The same list as plain text, for "Copy as text".
+    [void]$text.Add((T 'app.name') + ' ' + (Get-DebloaterVersion))
+    [void]$text.Add($scope.Title)
+    [void]$text.Add((T 'proof.text.read' ($now.ToString('yyyy-MM-dd')), ($now.ToString('HH:mm:ss'))))
+    if ($script:Demo) { [void]$text.Add((T 'proof.text.demo')) }
+    if ($total -gt 0) {
+        if ($okTotal -eq $total) { [void]$text.Add((TN 'proof.summary.all' $total)) } else { [void]$text.Add((T 'proof.summary.some' $okTotal, $total)) }
+    } else {
+        [void]$text.Add((T 'proof.none'))
+    }
+    foreach ($key in $order) {
+        [void]$text.Add('')
+        [void]$text.Add($byKey[$key].Title + ' (' + $byKey[$key].CountText + ')')
+        foreach ($entry in $counts[$key].Text) { [void]$text.Add([string]$entry) }
+    }
+    $script:ProofText = ($text.ToArray() -join "`r`n")
+    $script:ProofCounts = @{ Ok = $okTotal; Total = $total }
+    Sync-ProofState $Proof
+}
+
+# The list is read afresh; the page behind it is not. Where the two disagree the PC has
+# changed since the page was built, so the whole picture of the PC is taken again.
+function Sync-ProofState {
+    param($Proof)
+    if ($script:Demo -or $script:ScanJob) { return }
+    $stale = $false
+    foreach ($id in @($Proof.Keys)) {
+        $ok = (@($Proof[$id] | Where-Object { -not $_.Ok }).Count -eq 0)
+        if ($ok -eq ($script:State[$id].State -eq 'todo')) { $stale = $true; break }
+    }
+    if (-not $stale) { return }
+    Start-StateScan {
+        if ($script:Mode -eq 'browse' -and $script:CategoryIds -contains $script:CurrentPage) { Build-List; Update-Bars }
+        elseif ($script:Mode -eq 'result') { Show-RunCheck }
+    }
+}
+
+# Reads Windows again for the list that is open.
+function Update-Proof {
+    if (-not $script:ProofOpen -or $script:ProofJob) { return }
+    $ui = $script:Ui
+    $ui.ProofRead.Text = Format-Caps (T 'proof.reading')
+    $ui.BtnProofCopy.IsEnabled = $false
+    $ui.BtnProofAgain.IsEnabled = $false
+    Start-ProofScan $script:ProofScope.Ids { param($proof, $ids) Set-Proof $proof $ids }
+}
+
+# Opens the proof list: 'page' for the area that is open, 'run' for the run just finished.
+function Show-Proof {
+    param([string]$Kind)
+    if ($script:ProofOpen -or $script:DetailOpen -or $script:PickOpen) { return }
+    if ($Kind -eq 'run') { if ($script:Mode -ne 'result') { return } }
+    elseif ($script:Mode -ne 'browse' -or $script:CategoryIds -notcontains $script:CurrentPage) { return }
+    $script:ProofOpen = $true
+    $script:ProofScope = Get-ProofScope $Kind
+    $script:ProofText = ''
+    $script:ProofCounts = $null
+    $ui = $script:Ui
+    $ui.ProofTitle.Text = $script:ProofScope.Title
+    if ($script:ProofScope.Orb) {
+        $ui.ProofOrb.Content = $script:ProofScope.Orb
+        $ui.ProofOrbBox.Visibility = 'Visible'
+    } else {
+        $ui.ProofOrbBox.Visibility = 'Collapsed'
+    }
+    $ui.ProofGroups.ItemsSource = $null
+    $ui.ProofSummary.Inlines.Clear()
+    $ui.ProofSummary.Text = T 'proof.summary.tail'
+    $ui.BtnProofCopy.Content = T 'proof.copy'
+    $ui.BtnProofAgain.Content = T 'proof.again'
+    $ui.BtnProofDone.Content = T 'btn.done'
+    $ui.ProofScroll.ScrollToTop()
+    # The list is as tall as what it will hold, up to a point, so that a short one does
+    # not sit in an empty box and the sheet does not jump when Windows has been read.
+    $headings = @{}
+    foreach ($item in $script:ProofScope.Items) { $headings[(Get-ProofHeading $script:ProofScope $item).Key] = $true }
+    $ui.ProofScroll.Height = [Math]::Min([double]$script:ProofListMax, [Math]::Max([double]60, [double](27 * @($script:ProofScope.Items).Count + 44 * $headings.Count)))
+
+    # It arrives the way the other sheets do.
+    $ui.ProofOverlay.IsHitTestVisible = $true
+    $ui.ProofOverlay.Visibility = 'Visible'
+    Update-Proof
+    Start-Motion $ui.ProofOverlay ([Windows.UIElement]::OpacityProperty) 1 200 -From 0 -Keep
+    $scale = $ui.ProofSheet.RenderTransform.Children[0]
+    $offset = $ui.ProofSheet.RenderTransform.Children[1]
+    Start-Motion $scale ([Windows.Media.ScaleTransform]::ScaleXProperty) 1 320 -From 0.92 -Ease 'back'
+    Start-Motion $scale ([Windows.Media.ScaleTransform]::ScaleYProperty) 1 320 -From 0.92 -Ease 'back'
+    Start-Motion $offset ([Windows.Media.TranslateTransform]::YProperty) 0 320 -From 18 -Ease 'quint'
+    [void]$ui.BtnProofDone.Focus()
+}
+
+function Hide-Proof {
+    if (-not $script:ProofOpen) { return }
+    $script:ProofOpen = $false
+    $script:ProofText = ''
+    $overlay = $script:Ui.ProofOverlay
+    $overlay.IsHitTestVisible = $false
+    Start-Motion $overlay ([Windows.UIElement]::OpacityProperty) 0 160 -Keep -Then {
+        if (-not $script:ProofOpen) {
+            $script:Ui.ProofOverlay.Visibility = 'Collapsed'
+            $script:Ui.ProofGroups.ItemsSource = $null
+        }
+    }
+    if ($script:Mode -eq 'result') { [void]$script:Ui.BtnProgressDone.Focus() }
+}
+
+# Puts the list on the clipboard as plain text, to keep or to send to someone.
+function Copy-Proof {
+    if (-not $script:ProofOpen -or -not $script:ProofText) { return }
+    $done = $false
+    if ($script:SelfTestDir) {
+        # A self-test leaves the clipboard of the person at the PC alone, and puts the
+        # text beside its pictures instead.
+        $script:ProofCopied = $script:ProofText
+        try { [IO.File]::WriteAllText((Join-Path $script:SelfTestDir 'proof.txt'), $script:ProofText, (New-Object System.Text.UTF8Encoding($false))) } catch {}
+        $done = $true
+    } else {
+        # The clipboard can be held by another program for a moment.
+        for ($try = 0; $try -lt 3 -and -not $done; $try++) {
+            try { [Windows.Clipboard]::SetDataObject($script:ProofText, $true); $done = $true } catch { Start-Sleep -Milliseconds 60 }
+        }
+    }
+    if (-not $done) { return }
+    # The button says so for a moment, then is itself again.
+    $script:Ui.BtnProofCopy.Content = T 'proof.copied'
+    if ($script:ProofCopyTimer) { $script:ProofCopyTimer.Stop() }
+    $timer = New-Object Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(1600)
+    $script:ProofCopyTimer = $timer
+    $timer.Add_Tick({
+        param($s, $e)
+        Invoke-Guarded {
+            $s.Stop()
+            $script:Ui.BtnProofCopy.Content = T 'proof.copy'
+        }
+    })
+    $timer.Start()
+}
+
+# After a run that changed something, the fresh picture of the PC is held against what
+# the run set out to do, and the finished screen says what came of it.
+function Show-RunCheck {
+    $ui = $script:Ui
+    $run = $script:Run
+    $ui.ProgressCheck.Visibility = 'Collapsed'
+    if (-not $run -or $run.Undo -or ($script:DryRun -and -not $script:Demo)) { return }
+    $steps = @($script:Steps | Where-Object { $script:ById[[string]$_.Id] })
+    $total = $steps.Count
+    if ($total -eq 0) { return }
+    $inPlace = @($steps | Where-Object { $script:State[[string]$_.Id].State -ne 'todo' }).Count
+    $kind = 'Success'
+    if ($inPlace -eq $total) { $words = TN 'check.all' $total }
+    else { $words = T 'check.some' $inPlace, $total; $kind = 'Caution' }
+    $ui.ProgressCheck.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $kind + 'Bg')
+    $ui.ProgressCheck.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $kind + 'Line')
+    $ui.ProgressCheckGlyph.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $kind + 'Fg')
+    $text = $ui.ProgressCheckText
+    $text.Inlines.Clear()
+    $strong = New-Object Windows.Documents.Run((T 'check.strong'))
+    $strong.FontWeight = [Windows.FontWeights]::SemiBold
+    $strong.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'Text')
+    $text.Inlines.Add($strong)
+    $text.Inlines.Add((New-Object Windows.Documents.Run(' ' + $words)))
+    $ui.BtnCheckProof.Content = (T 'check.show') + '  ' + [string][char]0x203A
+    $script:RunCheck = @{ InPlace = $inPlace; Total = $total }
+    $ui.ProgressCheck.Visibility = 'Visible'
 }
 
 function Get-UiCulture {
@@ -1547,6 +1912,8 @@ function Show-ProgressView {
     $ui.ProgressIntro.Visibility = 'Visible'
     $ui.ProgressNote.Visibility = 'Collapsed'
     $ui.ProgressButtons.Visibility = 'Collapsed'
+    $ui.ProgressCheck.Visibility = 'Collapsed'
+    $script:RunCheck = $null
     Set-ProgressValue 0 -Now
     $script:Feed = New-Collection
     $ui.ProgressFeed.ItemsSource = $script:Feed
@@ -1893,6 +2260,9 @@ function Complete-Run {
         # (Taking over the new picture of the PC has already seen to that.)
         $script:Mode = 'result'
         $ui = $script:Ui
+        # The PC has just been read back, so the screen can say whether the changes took.
+        Show-RunCheck
+        if ($ui.ProgressCheck.Visibility -eq 'Visible') { Start-Entrance $ui.ProgressCheck 0 320 10 }
         $ui.BtnProgressDetails.Content = T 'btn.details'
         $ui.BtnProgressDone.Content = T 'btn.done'
         $ui.ProgressButtons.Visibility = 'Visible'
@@ -2926,6 +3296,11 @@ function Invoke-KeyDown {
         if ($e.Key -in 'Escape', 'Return') { Hide-Detail; $e.Handled = $true }
         return
     }
+    # The proof list has buttons of its own, which Enter presses. Esc closes it.
+    if ($script:ProofOpen) {
+        if ($e.Key -eq 'Escape') { Hide-Proof; $e.Handled = $true }
+        return
+    }
     $control = ([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control) -ne 0
     $typing = ([Windows.Input.Keyboard]::FocusedElement -is [Windows.Controls.TextBox])
     $onArea = ($script:CategoryIds -contains $script:CurrentPage)
@@ -3211,6 +3586,42 @@ function Invoke-TestApply {
     Wait-DebloaterUi { $false } 1 -Quiet
     Save-DebloaterScreenshot (Join-Path $Dir ($Prefix + 'progress-done.png'))
     foreach ($step in $script:Steps) { if ($step.Status -eq 'ok') { $OkIds[$step.Id] = $true } }
+
+    # A run that changed something ends with Windows read back, and the proof of it. A
+    # dry run changed nothing, so it has no such line.
+    if ($script:Demo) {
+        if ($ui.ProgressCheck.Visibility -ne 'Visible' -or -not $script:RunCheck) { throw 'The finished run did not say whether its changes are in place.' }
+        if ($script:RunCheck.Total -ne $script:Steps.Count -or $script:RunCheck.InPlace -ne $script:RunCheck.Total) { throw 'The finished run counted its changes wrongly.' }
+        Test-VisualStates $ui.BtnCheckProof @('MouseOver', 'Pressed', 'MouseOver', 'Normal')
+        $lines = Invoke-TestProof $ui.BtnCheckProof
+        if ($script:ProofCounts.Ok -ne $lines) { throw 'The proof of a finished run lists changes that are not in place.' }
+        if (@($ui.ProofGroups.Items).Count -ne @($script:Lanes).Count) { throw 'The proof of a finished run is not grouped by area.' }
+        Save-DebloaterScreenshot (Join-Path $Dir ($Prefix + 'proof-run.png'))
+        Invoke-TestClick $ui.BtnProofDone
+        if ($script:ProofOpen -or $script:Mode -ne 'result') { throw 'Closing the proof of a run did not return to the finished screen.' }
+    } elseif ($ui.ProgressCheck.Visibility -eq 'Visible') {
+        throw 'A dry run claims to have read its changes back.'
+    }
+}
+
+# Opens the proof list with the button given, waits until Windows has been read, and
+# returns the number of lines in it.
+function Invoke-TestProof {
+    param($Button)
+    $ui = $script:Ui
+    Invoke-TestClick $Button
+    if (-not $script:ProofOpen -or $ui.ProofOverlay.Visibility -ne 'Visible') { throw 'The proof list did not open.' }
+    Wait-DebloaterUi { $script:ProofCounts } 60
+    $ui.ProofGroups.UpdateLayout()
+    $lines = 0
+    foreach ($group in @($ui.ProofGroups.Items)) {
+        if ($group.Lines.Count -eq 0) { throw 'The proof list has a heading with nothing under it.' }
+        $lines += $group.Lines.Count
+    }
+    if ($lines -eq 0 -or $lines -ne $script:ProofCounts.Total) { throw 'The proof list is empty or miscounted.' }
+    if (-not $ui.BtnProofCopy.IsEnabled -or -not $ui.BtnProofAgain.IsEnabled) { throw 'The proof list did not finish reading.' }
+    if ([string]$ui.ProofRead.Text -eq (Format-Caps (T 'proof.reading'))) { throw 'The proof list does not say when it was read.' }
+    return $lines
 }
 
 # A line of the open list of selections: 'recommended', 'everything', or 'saved:' and
@@ -3447,7 +3858,43 @@ function Invoke-DebloaterSelfTest {
         Set-ItemsSelected @(Get-TodoItems 'privacy') $false
         Set-ItemsSelected @($pageBefore | ForEach-Object { $script:ById[$_] }) $true
 
+        # The proof list of an area: every change with what Windows says about it now.
+        Test-VisualStates $ui.BtnTilesProof $common
+        $proofLines = Invoke-TestProof $ui.BtnTilesProof
+        $onPage = @($script:Catalog | Where-Object { $_.Page -eq 'privacy' -and $script:State[$_.Id].State -in 'todo', 'done' })
+        if ($proofLines -ne $onPage.Count) { throw 'The proof list of Privacy does not have a line for each of its changes.' }
+        # Each line agrees with the page behind it, which was read when the window opened.
+        if ($script:ProofCounts.Ok -ne @($onPage | Where-Object { $script:State[$_.Id].State -eq 'done' }).Count) { throw 'The proof list and the page disagree about what is in place.' }
+        if (@($ui.ProofGroups.Items | Where-Object { -not $_.HasIcon }).Count -ne 0) { throw 'A heading of the proof list has no picture.' }
+        if (@($ui.ProofGroups.Items).Count -ne @($onPage | ForEach-Object { $_.Row } | Select-Object -Unique).Count) { throw 'The proof list of Privacy is not grouped by tile.' }
+        if (-not ([string]$ui.ProofTitle.Text).Contains((T 'nav.privacy'))) { throw 'The proof list does not name its area.' }
+        # "Copy as text" holds every line. A self-test leaves the real clipboard alone.
+        Invoke-TestClick $ui.BtnProofCopy
+        $copied = @(([string]$script:ProofCopied) -split "`r`n")
+        if (@($copied | Where-Object { $_ -match '^\[[ x]\] ' }).Count -ne $proofLines) { throw 'The copied proof does not hold a line for each change.' }
+        if ($copied -notcontains [string]$ui.ProofTitle.Text) { throw 'The copied proof does not say what it is the proof of.' }
+        if ([string]$ui.BtnProofCopy.Content -ne (T 'proof.copied')) { throw 'Copy as text did not say that it copied.' }
+        # "Check again" reads Windows once more.
+        $script:ProofCounts = $null
+        Invoke-TestClick $ui.BtnProofAgain
+        Wait-DebloaterUi { $script:ProofCounts } 60
+        if ($script:ProofCounts.Total -ne $proofLines) { throw 'Check again came back with a different list.' }
+        Test-VisualStates $ui.BtnProofCopy ($common + 'Disabled' + 'Normal')
+        Test-VisualStates $ui.BtnProofAgain ($common + 'Disabled' + 'Normal')
+        Test-VisualStates $ui.BtnProofDone $common
+        Save-DebloaterScreenshot (Join-Path $dir 'proof.png')
+        Invoke-TestClick $ui.BtnProofDone
+        if ($script:ProofOpen) { throw 'Done did not close the proof list.' }
+
         Select-TestNav 'apps'
+
+        # An area of rows has the proof list too, grouped the way the page is.
+        Test-VisualStates $ui.BtnProof $common
+        $proofLines = Invoke-TestProof $ui.BtnProof
+        if ($proofLines -ne @($script:Catalog | Where-Object { $_.Page -eq 'apps' }).Count) { throw 'The proof list of Apps does not have a line for each app.' }
+        if (@($ui.ProofGroups.Items | Where-Object { $_.HasIcon }).Count -ne 0) { throw 'The proof list of a page of rows has pictures it should not have.' }
+        Save-DebloaterScreenshot (Join-Path $dir 'proof-apps.png')
+        Invoke-TestClick $ui.BtnProofDone
 
         $rows = @(Find-Visuals $ui.ListGroups ([Windows.Controls.CheckBox]))
         if ($rows.Count -gt 0) {
@@ -3568,6 +4015,15 @@ function Invoke-DebloaterSelfTest {
                 $report.finishedHome = $true
                 Save-DebloaterScreenshot (Join-Path $dir 'home-done.png')
 
+                # The proof list of an area once the recommended changes are in place: it
+                # tells those from the ones that were left alone.
+                Select-TestNav 'privacy'
+                $lines = Invoke-TestProof $ui.BtnTilesProof
+                if ($script:ProofCounts.Ok -eq 0 -or $script:ProofCounts.Ok -eq $lines) { throw 'The proof list does not tell changes in place from ones that are not.' }
+                Save-DebloaterScreenshot (Join-Path $dir 'proof-done.png')
+                Invoke-TestClick $ui.BtnProofDone
+                Select-TestNav 'home'
+
                 # Choosing everything brings the button back, and the recommended list
                 # the medal: there is nothing recommended left to do.
                 if ($ui.SelectionRow.Visibility -eq 'Visible') {
@@ -3591,6 +4047,7 @@ function Invoke-DebloaterSelfTest {
                 Wait-DebloaterUi { $script:Mode -eq 'result' }
                 $report.undone = @($script:Steps | Where-Object { $_.Status -eq 'ok' }).Count
                 if ($report.undone -eq 0) { throw 'Reverting did nothing.' }
+                if ($ui.ProgressCheck.Visibility -eq 'Visible') { throw 'A reverted run shows the line of a run that applied changes.' }
                 Wait-DebloaterUi { $false } 1 -Quiet
                 Save-DebloaterScreenshot (Join-Path $dir 'undo-done.png')
                 Invoke-TestClick $ui.BtnProgressDone
@@ -3700,6 +4157,16 @@ function Show-DebloaterWindow {
     $script:AppliedIds = @{}
     $script:AppliedWhen = @{}
     $script:DetailOpen = $false
+    $script:ProofOpen = $false
+    $script:ProofScope = $null
+    $script:ProofJob = $null
+    $script:ProofText = ''
+    $script:ProofCounts = $null
+    $script:ProofCopied = ''
+    $script:ProofCopyTimer = $null
+    # The tallest the proof list gets before it scrolls.
+    $script:ProofListMax = 372
+    $script:RunCheck = $null
     $script:DemoDone = @{}
     $script:Lanes = New-Collection
     $script:LaneByItem = @{}
@@ -3741,6 +4208,9 @@ function Show-DebloaterWindow {
         'ListTools', 'TileArea', 'TileGroups', 'BtnTilesAll', 'BtnTilesNone',
         'DetailOverlay', 'DetailSheet', 'DetailIcon', 'DetailTitle', 'DetailLevel', 'DetailDots', 'DetailDot2', 'DetailDot3', 'DetailText',
         'DetailParts', 'DetailRecommended', 'DetailRecommendedText', 'DetailAdmin', 'DetailAdminText', 'BtnDetailDone',
+        'BtnProof', 'BtnTilesProof', 'ProofOverlay', 'ProofSheet', 'ProofOrbBox', 'ProofOrb', 'ProofTitle', 'ProofRead', 'ProofSummary',
+        'ProofScroll', 'ProofGroups', 'BtnProofCopy', 'BtnProofAgain', 'BtnProofDone',
+        'ProgressCheck', 'ProgressCheckGlyph', 'ProgressCheckText', 'BtnCheckProof',
         'BtnDebloatSmall', 'BarTitle', 'BarSub',
         'ProgressEyebrow', 'ProgressTitle', 'ProgressCount', 'ProgressBar', 'ProgressNote', 'ProgressLanes', 'ProgressFeed', 'ProgressIntro',
         'ProgressButtons', 'BtnProgressDetails', 'BtnProgressDone',
@@ -3815,7 +4285,7 @@ function Show-DebloaterWindow {
 
     # The mouse wheel glides in every list.
     [Debloater.Ui.Glide]::Enabled = [bool]$script:Motion
-    foreach ($viewer in $ui.ListScroll, $ui.ResultScroll, $ui.HistoryScroll, $ui.ViewSettings) { [Debloater.Ui.Glide]::Attach($viewer) }
+    foreach ($viewer in $ui.ListScroll, $ui.ResultScroll, $ui.HistoryScroll, $ui.ViewSettings, $ui.ProofScroll) { [Debloater.Ui.Glide]::Attach($viewer) }
 
     # ---- Events
     # The top bar. Pressing the button of the page that is already open goes back.
@@ -3925,6 +4395,17 @@ function Show-DebloaterWindow {
         # Anywhere but on the sheet itself.
         Invoke-Guarded { if ($e.OriginalSource -eq $script:Ui.DetailOverlay) { Hide-Detail } }
     })
+    # The proof list: from an area, and from the line a finished run ends with.
+    $ui.BtnProof.Add_Click({ Invoke-Guarded { Show-Proof 'page' } })
+    $ui.BtnTilesProof.Add_Click({ Invoke-Guarded { Show-Proof 'page' } })
+    $ui.BtnCheckProof.Add_Click({ Invoke-Guarded { Show-Proof 'run' } })
+    $ui.BtnProofCopy.Add_Click({ Invoke-Guarded { Copy-Proof } })
+    $ui.BtnProofAgain.Add_Click({ Invoke-Guarded { Update-Proof } })
+    $ui.BtnProofDone.Add_Click({ Invoke-Guarded { Hide-Proof } })
+    $ui.ProofOverlay.Add_MouseLeftButtonDown({
+        param($s, $e)
+        Invoke-Guarded { if ($e.OriginalSource -eq $script:Ui.ProofOverlay) { Hide-Proof } }
+    })
     $ui.HomeCards.AddHandler($click, [Windows.RoutedEventHandler] {
         param($s, $e)
         Invoke-Guarded { $context = $e.OriginalSource.DataContext; if ($context -and $context.Id) { Show-Page ([string]$context.Id) } }
@@ -4017,6 +4498,8 @@ function Show-DebloaterWindow {
     $script:Window.Add_Closed({
         if ($script:Timer) { $script:Timer.Stop() }
         if ($script:ScanJob) { $script:ScanJob.Timer.Stop() }
+        if ($script:ProofJob) { $script:ProofJob.Timer.Stop() }
+        if ($script:ProofCopyTimer) { $script:ProofCopyTimer.Stop() }
         if ($script:UpdateJob) { $script:UpdateJob.Timer.Stop() }
         if ($script:UpdateWork) { $script:UpdateWork.Timer.Stop() }
         [Debloater.Ui.ItemVm]::remove_AnySelectionChanged($script:SelectionHandler)
