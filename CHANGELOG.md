@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 - 2026-12-14
+
+Two more languages.
+
+- **Spanish and Russian.** The tool and its installer now come in four languages: English, Spanish, Russian and Turkish. It starts in the language Windows is shown in, and Settings changes it.
+
 ## 0.6.0 - 2026-12-13
 
 Privacy, in three levels.

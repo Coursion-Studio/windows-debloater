@@ -1302,6 +1302,40 @@ if (-not $SkipWindow) {
         Assert ([bool]$report.updateShown) 'the update pill and its sheet were not exercised'
         Assert ([bool]$report.selectionsShown) 'choosing, saving and opening selections was not exercised'
         Assert (@(Get-ChildItem -LiteralPath $out -Filter '*.png').Count -ge 20) 'screenshots are missing'
+        $cut = @($report.cut | Where-Object { $_ })
+        Assert ($cut.Count -eq 0) ('texts that do not fit their place: ' + ($cut -join ' | '))
+    }
+
+    # A translation runs longer than the English it was made from. Each of the other
+    # languages walks the window too, side by side and at its smallest size, where there
+    # is the least room, and says which texts did not fit.
+    Check 'in every other language the window walks through too, and no text is cut short' {
+        $walks = @()
+        $savedData = $env:DEBLOATER_DATA
+        $savedSize = $env:DEBLOATER_TEST_SIZE
+        try {
+            $env:DEBLOATER_TEST_SIZE = '980x680'
+            foreach ($code in @($languages.Keys | Where-Object { $_ -ne 'en' } | Sort-Object)) {
+                $out = Join-Path $temp ('window-' + $code)
+                # A folder of its own each, or they would write over one another's settings.
+                $env:DEBLOATER_DATA = Join-Path $out 'data'
+                $arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $entryScript + '" -Demo -Lang ' + $code + ' -SelfTest "' + $out + '"'
+                $walks += [pscustomobject]@{ Code = $code; Out = $out; Process = (Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru) }
+            }
+        } finally {
+            $env:DEBLOATER_DATA = $savedData
+            $env:DEBLOATER_TEST_SIZE = $savedSize
+        }
+        Assert ($walks.Count -gt 0) 'there is no language besides English'
+        foreach ($walk in $walks) {
+            Assert ($walk.Process.WaitForExit(900000)) ($walk.Code + ': the window self-test did not finish')
+            $reportFile = Join-Path $walk.Out 'selftest.json'
+            Assert (Test-Path $reportFile) ($walk.Code + ': no self-test report was written')
+            $report = Get-Content -LiteralPath $reportFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert ([bool]$report.ok) ($walk.Code + ': self-test error: ' + $report.error)
+            $cut = @($report.cut | Where-Object { $_ })
+            Assert ($cut.Count -eq 0) ($walk.Code + ': texts that do not fit their place: ' + ($cut -join ' | '))
+        }
     }
 }
 

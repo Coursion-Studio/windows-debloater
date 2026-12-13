@@ -111,7 +111,7 @@ No promises about speed, memory or disk space: none of that has been measured. W
 | 🛡️ **Careful with OneDrive** | Online-only files are downloaded first, your folders are copied back, and nothing is deleted. Work and school accounts are left alone. |
 | 🔄 **Automatic updates** | Checks once a day, shows what's new, and installs with one click. Every update is signed by Coursion Studio. |
 | 🔒 **Private** | It does its work on your PC. No account, no analytics, no telemetry. The only network call is the daily update check, and Settings can switch it off. |
-| 🌍 **English and Turkish** | It starts in your Windows language, with a dark and a light look. |
+| 🌍 **Four languages** | English, Spanish, Russian and Turkish. It starts in your Windows language, with a dark and a light look. |
 
 ## 📸 Screenshots
 
@@ -272,7 +272,7 @@ The tests change nothing on the PC apart from a scratch registry key they create
 | `src/Debloater.Engine.psm1` | Catalog, scan, apply, revert and the update check. No window code. |
 | `src/Debloater.UI.ps1`, `src/ui/MainWindow.xaml` | The window: its behaviour, and its layout with every visual style. |
 | `src/catalog/` | Everything the tool can change, as JSON. Adding an app or a setting is usually a change here plus its texts. |
-| `src/lang/` | Texts, one file per language. To add a language, copy `en.json` and translate the values. |
+| `src/lang/` | Texts, one file per language. To add a language, copy `en.json` and translate the values. The tests then walk the window in it and name every text that does not fit its place. |
 | `exe/` | `WindowsDebloater.exe`: runs the scripts in `src` inside its own process. |
 | `setup/` | `WindowsDebloaterSetup.exe`: install, update and uninstall. |
 | `scripts/` | Building the programs, the release, the README pictures and the film at the top of this page. |

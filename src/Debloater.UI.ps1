@@ -3397,6 +3397,74 @@ function Save-DebloaterScreenshot {
     $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
     $stream = [IO.File]::Create($Path)
     try { $encoder.Save($stream) } finally { $stream.Dispose() }
+    # A walk-through also notes which texts were cut short in this picture.
+    if ($null -ne $script:CutTexts) {
+        $name = [IO.Path]::GetFileNameWithoutExtension($Path)
+        foreach ($text in @(Get-CutTexts)) { if (-not $script:CutTexts.Contains($text)) { $script:CutTexts[$text] = $name } }
+    }
+}
+
+# The one-line texts on screen that do not fit their place: they end in dots, or their
+# end is behind the edge of what holds them. A translation runs longer than the English
+# it was made from, and this is where it shows.
+function Get-CutTexts {
+    $found = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($script:Window.Content)
+    while ($stack.Count -gt 0) {
+        $element = $stack.Pop()
+        # What is not shown has nothing cut short, and neither has anything inside it.
+        if ($element -is [Windows.UIElement] -and -not $element.IsVisible) { continue }
+        if ($element -is [Windows.Controls.TextBlock]) {
+            if ($element.TextWrapping -eq 'NoWrap' -and $element.Text -and $element.ActualWidth -gt 0 -and (Test-TextCut $element)) { $found.Add([string]$element.Text) }
+            continue
+        }
+        $count = [Windows.Media.VisualTreeHelper]::GetChildrenCount($element)
+        for ($i = 0; $i -lt $count; $i++) { $stack.Push([Windows.Media.VisualTreeHelper]::GetChild($element, $i)) }
+    }
+    return $found
+}
+
+function Test-TextCut {
+    param($Block)
+    $typeface = New-Object Windows.Media.Typeface($Block.FontFamily, $Block.FontStyle, $Block.FontWeight, $Block.FontStretch)
+    # Measured the way the window lays it out: on the screen's own pixels or not, and at
+    # the screen's own scale. Otherwise the two widths differ by more than a cut letter.
+    $drawn = New-Object Windows.Media.FormattedText([string]$Block.Text, [Globalization.CultureInfo]::InvariantCulture,
+        [Windows.FlowDirection]::LeftToRight, $typeface, [double]$Block.FontSize, [Windows.Media.Brushes]::Black, $null,
+        [Windows.Media.TextOptions]::GetTextFormattingMode($Block), [Windows.Media.VisualTreeHelper]::GetDpi($Block).PixelsPerDip)
+    $needed = $drawn.WidthIncludingTrailingWhitespace
+    $sides = $Block.Margin.Left + $Block.Margin.Right
+    # The room it was given is the smaller of what it took and what its place allows: a
+    # text can be measured at full length and then be handed less. Half a pixel is
+    # allowed for, because sizes are rounded to whole pixels on the way.
+    $room = $Block.ActualWidth
+    $slot = [Windows.Controls.Primitives.LayoutInformation]::GetLayoutSlot($Block).Width - $sides
+    if ($slot -lt $room) { $room = $slot }
+    if ($needed -gt ($room + 0.5)) { return $true }
+    # A text that ends in dots when it is too long does so for a fraction of a pixel, and
+    # then the width it was offered decides, not the rounded one it ended up with. Windows
+    # keeps that width to itself, so it is asked for the long way round.
+    if ($Block.TextTrimming -ne 'None') {
+        if ($null -eq $script:OfferedSize) { $script:OfferedSize = [Windows.UIElement].GetProperty('PreviousConstraint', [Reflection.BindingFlags]'Instance, NonPublic') }
+        if ($script:OfferedSize) {
+            $offered = $script:OfferedSize.GetValue($Block, $null).Width - $sides
+            if ($needed -gt ($offered + 0.01)) { return $true }
+        }
+    }
+    # It fits its own place, but something around it may still end before the text does.
+    $parent = [Windows.Media.VisualTreeHelper]::GetParent($Block)
+    while ($parent) {
+        if ($parent -is [Windows.FrameworkElement] -and $parent.ActualWidth -gt 0 -and
+            ($parent.ClipToBounds -or $parent -is [Windows.Controls.ScrollContentPresenter] -or [Windows.Controls.Primitives.LayoutInformation]::GetLayoutClip($parent))) {
+            try {
+                $end = $Block.TranslatePoint((New-Object Windows.Point($needed, 0)), $parent).X
+                if ($end -gt ($parent.ActualWidth + 0.5)) { return $true }
+            } catch {}
+        }
+        $parent = [Windows.Media.VisualTreeHelper]::GetParent($parent)
+    }
+    return $false
 }
 
 # Keeps the window alive until a condition holds. With -Quiet, running out of time is
@@ -3763,6 +3831,8 @@ function Invoke-DebloaterSelfTest {
     [void](New-Item -ItemType Directory -Force -Path $dir)
     $report = [ordered]@{ ok = $false; error = ''; done = 0; failed = 0; skipped = 0; undone = 0; finishedHome = $false; failures = @() }
     $ui = $script:Ui
+    # Text that was cut short, and the first picture it was cut short in.
+    $script:CutTexts = New-Object System.Collections.Specialized.OrderedDictionary
     try {
         if ((Get-DrawnFrames) -eq 0) { throw 'The window is not drawing itself: nothing would move or update.' }
 
@@ -3836,6 +3906,19 @@ function Invoke-DebloaterSelfTest {
         Save-DebloaterScreenshot (Join-Path $dir 'detail.png')
         Invoke-TestClick $ui.BtnDetailDone
         if ($script:DetailOpen) { throw 'Done did not close the sheet.' }
+
+        # Every other tile opens too, each into a picture of its own, so a text that is
+        # too long for its sheet in some language gets noticed.
+        foreach ($other in @(Find-Visuals $ui.TileGroups ([Windows.Controls.CheckBox]) | Where-Object { $_.DataContext.Id -ne $tileVm.Id })) {
+            $arrow = @(Find-Visuals $other ([Windows.Controls.Button]) | Where-Object { [string]$_.Tag -eq 'open' }) | Select-Object -First 1
+            if (-not $arrow) { continue }
+            Invoke-TestClick $arrow
+            if (-not $script:DetailOpen) { throw ('The tile ' + $other.DataContext.Id + ' did not open.') }
+            $ui.DetailParts.UpdateLayout()
+            Save-DebloaterScreenshot (Join-Path $dir ('detail-' + (([string]$other.DataContext.Id) -replace '[^a-z0-9]+', '-') + '.png'))
+            Invoke-TestClick $ui.BtnDetailDone
+            if ($script:DetailOpen) { throw ('The sheet of the tile ' + $other.DataContext.Id + ' did not close.') }
+        }
 
         # A tile with a change that is in place already lists it too, with a green tick.
         # A demo has none: everything there is still to do.
@@ -4112,6 +4195,7 @@ function Invoke-DebloaterSelfTest {
     } catch {
         $report.error = $_.Exception.Message + ' @ ' + $_.ScriptStackTrace
     }
+    $report.cut = @($script:CutTexts.Keys | ForEach-Object { [string]$script:CutTexts[$_] + ': ' + $_ })
     Write-DebloaterJson ([pscustomobject]$report) (Join-Path $dir 'selftest.json')
     $script:Window.Close()
 }
@@ -4123,6 +4207,8 @@ function Show-DebloaterWindow {
 
     $script:SelfTestDir = $SelfTestDir
     $script:SelfTestError = $null
+    $script:CutTexts = $null
+    $script:OfferedSize = $null
     # A self-test must never change the PC, whatever else was passed.
     $script:DryRun = ([bool]$DryRun -or [bool]$SelfTestDir)
     $script:Demo = [bool]$Demo
