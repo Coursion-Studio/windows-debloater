@@ -299,6 +299,7 @@
   "progress.admin.prompt": "Yönetici izni bekleniyor...",
   "progress.admin.declined": "Yönetici izni verilmedi; bilgisayarın tamamını etkileyen ayarlar atlandı.",
   "progress.worker.failed": "Arka plandaki adım beklenmedik şekilde durdu. Günlük klasörüne bakın.",
+  "progress.slow": "Her zamankinden uzun sürüyor: {0}. Bitmezse atlanır ve işlem devam eder.",
   "undo.title": "Geri alınıyor",
   "undo.done": "Geri alındı",
   "undo.summary": "{0} değişiklik geri alındı. Bitirmek için oturumu kapatıp açın ya da yeniden başlatın.",
@@ -546,6 +547,8 @@
 
   "msg.nothing": "Değiştirilecek bir şey yok",
   "msg.unknown": "Bilinmeyen öğe",
+  "msg.timeout": "Bu adım zamanında bitmedi ve atlandı. Daha sonra yeniden deneyin.",
+  "msg.apps.busy": "Atlandı: Windows şu anda uygulamalarıyla meşgul, büyük olasılıkla onları güncelliyor. Birkaç dakika sonra Debloat'ı yeniden çalıştırın.",
   "msg.app.removed": "{0} kaldırıldı",
   "msg.app.would": "{0} kaldırılacaktı",
   "msg.reg.set": "{0} = {1} olarak ayarlandı",

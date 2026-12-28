@@ -299,6 +299,7 @@
   "progress.admin.prompt": "Esperando el permiso de administrador...",
   "progress.admin.declined": "No se dio permiso de administrador, así que se omitieron los ajustes de todo el equipo.",
   "progress.worker.failed": "El paso en segundo plano se detuvo de forma inesperada. Mira la carpeta de registros.",
+  "progress.slow": "Tarda más de lo habitual: {0}. Si no termina, se omite y la ejecución sigue.",
   "undo.title": "Revirtiendo",
   "undo.done": "Revertido",
   "undo.summary": "{0} cambios revertidos. Cierra sesión o reinicia para terminar.",
@@ -546,6 +547,8 @@
 
   "msg.nothing": "Nada que cambiar",
   "msg.unknown": "Elemento desconocido",
+  "msg.timeout": "Esto no terminó a tiempo y se omitió. Inténtalo de nuevo más tarde.",
+  "msg.apps.busy": "Omitido: Windows está ocupado con sus aplicaciones ahora mismo, probablemente actualizándolas. Vuelve a pulsar Limpiar en unos minutos.",
   "msg.app.removed": "Se quitó {0}",
   "msg.app.would": "Se quitaría {0}",
   "msg.reg.set": "Se estableció {0} = {1}",

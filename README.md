@@ -230,6 +230,12 @@ It can. A big Windows update sometimes reinstalls an app, resets a setting, or s
 </details>
 
 <details>
+<summary><b>What if a step never finishes?</b></summary>
+
+Then that step is cut off and the run goes on. Windows can sit on the removal of an app for a long time while it is updating that app, which is common on a PC that was set up a few minutes ago. A step that takes long is named under the bar while it runs. One that does not finish in time is listed as failed, and after several app removals in a row that did not finish, the apps that are left are kept for later and the settings still go through. Press **Debloat** again in a few minutes: the tool only lists what is still to do.
+</details>
+
+<details>
 <summary><b>Can I try it without changing anything?</b></summary>
 
 Yes. Press <kbd>Win</kbd>+<kbd>R</kbd> and run `"%LocalAppData%\Programs\WindowsDebloater\WindowsDebloater.exe" -Demo`. Demo mode pretends everything still needs doing and changes nothing, so you can go through the whole window, Revert included. `-DryRun` does the same against the real state of your PC.
@@ -279,7 +285,7 @@ The tests change nothing on the PC apart from a scratch registry key they create
 | `test/` | The tests, and one that applies every setting for real inside Windows Sandbox. |
 | `.github/workflows/` | CI: the tests and a build of both programs on every push and pull request. |
 
-How it works: the window never changes the PC itself. It writes a plan and starts hidden PowerShell workers, one without elevation for per-user changes and one elevated for machine-wide settings. Each worker reports progress as lines of JSON and records every change before making it, which is what Revert reads.
+How it works: the window never changes the PC itself. It writes a plan and starts hidden PowerShell workers, one without elevation for per-user changes and one elevated for machine-wide settings. Each worker reports progress as lines of JSON and records every change before making it, which is what Revert reads. A worker does not do the steps itself: it starts one more process for them and watches it, so a step that hangs can be cut off and the next one started.
 
 Releases carry two signatures, and you need neither to build. The update signature is made with the private half of the update key, which only the maintainer has; a copy you build yourself will only accept updates signed with that key. The code signature, the one Windows reads, is added by the release script once a certificate has been chosen with `scripts\set-code-signing.ps1`: it signs both programs and the scripts they ship with. Until then releases are not code-signed, which is why SmartScreen warns.
 

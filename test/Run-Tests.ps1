@@ -343,6 +343,38 @@ Check 'undo survives a round trip through the journal file and restores everythi
     Assert ((Get-Scratch 'Key' 'Untouched').Value -eq 'keep me') 'an unrelated value was lost'
 }
 
+# A worker can be stopped in the middle of a step, when the step hangs. What it changed
+# up to then has to be on file by then, or Revert would not know about it.
+Check 'a worker writes every note to its file as it makes it, and one that carries on keeps the notes of the one before' {
+    Reset-Scratch
+    $file = Join-Path $env:TEMP ('debloater-journal-' + [guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $journal = Open-DebloaterJournal $file
+        Assert (-not (Test-Path $file)) 'a journal with nothing in it was written'
+        [void](Invoke-DebloaterItem $scratchItem 'User' $null $false $journal)
+        Assert ($journal.Count -eq 3) 'the journal should have 3 entries'
+        Assert (@(Read-DebloaterJson $file | ForEach-Object { $_ }).Count -eq 3) 'the file does not hold every note'
+        Assert (-not (Test-Path ($file + '.new'))) 'a half-written journal was left behind'
+        Close-DebloaterJournal
+
+        # The worker that takes over finds those notes and adds its own.
+        $second = Open-DebloaterJournal $file
+        Assert ($second.Count -eq 3) 'the notes of the worker before were not taken over'
+        Add-DebloaterJournal $second ([pscustomobject]@{ Kind = 'task'; Item = 'x'; Path = '\Test' })
+        $onFile = @(Read-DebloaterJson $file | ForEach-Object { $_ })
+        Assert ($onFile.Count -eq 4 -and $onFile[0].Kind -eq 'reg' -and $onFile[3].Kind -eq 'task') 'a note was lost or put out of order when a worker carried on'
+        Close-DebloaterJournal
+
+        # Outside a worker nothing is written anywhere.
+        $loose = New-Object System.Collections.ArrayList
+        Add-DebloaterJournal $loose ([pscustomobject]@{ Kind = 'task'; Item = 'y'; Path = '\Test' })
+        Assert ($loose.Count -eq 1 -and @(Read-DebloaterJson $file | ForEach-Object { $_ }).Count -eq 4) 'a journal that belongs to no worker was written to a file'
+    } finally {
+        Close-DebloaterJournal
+        foreach ($left in $file, ($file + '.new')) { if (Test-Path $left) { Remove-Item -LiteralPath $left -Force } }
+    }
+}
+
 if (Test-Path $scratchKey) { Remove-Item -Path $scratchKey -Recurse -Force }
 
 # ---------------------------------------------------------------- Services, tasks and firewall rules
@@ -655,6 +687,139 @@ Check 'both workers get through every item in a dry run' {
     }
 }
 
+# A step that hangs is the one thing a dry run does not produce. For these checks the
+# worker is told which steps never come back, or at which one the process doing the
+# steps dies, and is given three seconds of patience with those steps, not two minutes.
+function Start-TestWorker {
+    # -Entry: the entry script of another copy of the tool. -Real: not a dry run.
+    # -Undo: revert the run that -Name was, in the same folder.
+    param([string]$Name, [string]$Scope, [string[]]$Steps, [string]$Stall, [string]$Entry = $entryScript, [switch]$Real, [switch]$Undo)
+    $runDir = Join-Path $temp $Name
+    [void](New-Item -ItemType Directory -Force -Path $runDir)
+    $planPath = Join-Path $runDir 'plan.json'
+    if (-not $Undo) {
+        $plan = [pscustomobject]@{
+            runId = $Name; created = (Get-Date).ToString('s'); version = (Get-DebloaterVersion)
+            userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            dryRun = (-not $Real); lang = 'en'; steps = $Steps
+        }
+        Write-DebloaterJson $plan $planPath
+    }
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Entry + '" -Worker -PlanPath "' + $planPath + '" -Scope ' + $Scope
+    $suffix = ''
+    if ($Undo) { $arguments += ' -Undo'; $suffix = '-undo' }
+    $env:DEBLOATER_TEST_STALL = $Stall
+    $env:DEBLOATER_TEST_PATIENCE = '3'
+    try {
+        $process = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    } finally {
+        $env:DEBLOATER_TEST_STALL = ''
+        $env:DEBLOATER_TEST_PATIENCE = ''
+    }
+    return @{
+        Name = $Name; Scope = $Scope; Dir = $runDir; PlanPath = $planPath; Process = $process; Steps = $Steps
+        Progress = (Join-Path $runDir ('progress-' + $Scope.ToLower() + $suffix + '.jsonl'))
+    }
+}
+
+# Waits for a worker started above and returns, for each step, how it ended and what
+# was said about it.
+function Complete-TestWorker {
+    param($Run)
+    Assert ($Run.Process.WaitForExit(240000)) ($Run.Name + ': the worker did not finish, so a step that hangs still holds it up')
+    $events = @(Read-DebloaterLines $Run.Progress | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert (@($events | Where-Object { $_.status -eq 'done' }).Count -eq 1) ($Run.Name + ': the worker did not report done')
+    Assert ([string]$events[-1].status -eq 'done') ($Run.Name + ': something was written after the worker said it was done')
+    Assert (@($events | Where-Object { $_.status -eq 'fatal' }).Count -eq 0) ($Run.Name + ': the worker gave up: ' + (@($events | Where-Object { $_.status -eq 'fatal' } | ForEach-Object { $_.message }) -join ' | '))
+    $ends = @{}
+    foreach ($event in $events) { if ($event.status -in 'ok', 'failed') { $ends[[string]$event.id] = @{ Status = [string]$event.status; Message = [string]$event.message } } }
+    Assert ($ends.Count -eq @($Run.Steps).Count) ($Run.Name + ': ' + $ends.Count + ' of ' + @($Run.Steps).Count + ' steps were answered for')
+    # Nothing is left running: not the worker, and not a process still stuck in a step.
+    Start-Sleep -Milliseconds 500
+    $left = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Run.PlanPath) })
+    Assert ($left.Count -eq 0) ($Run.Name + ': ' + $left.Count + ' worker processes were left running')
+    return $ends
+}
+
+Check 'a step that hangs is cut off, the process that dies in a step is replaced, and the run goes on to the end either way' {
+    $timeout = Get-DebloaterText 'msg.timeout'
+    $lost = Get-DebloaterText 'progress.worker.failed'
+    $busy = Get-DebloaterText 'msg.apps.busy'
+    # Three workers side by side: an app that hangs; a setting where the process dies
+    # and a service that hangs; and four apps in a row that hang.
+    $one = Start-TestWorker 'stall-app' 'User' @('app.3d-viewer', 'app.outlook', 'app.teams', 'ads.tips') 'app.outlook'
+    $two = Start-TestWorker 'stall-admin' 'Admin' @('privacy.recall', 'privacy.error-reports', 'privacy.service.diagtrack', 'privacy.task.appraiser') 'privacy.recall:die,privacy.service.diagtrack'
+    $three = Start-TestWorker 'stall-apps' 'User' @('app.outlook', 'app.teams', 'app.copilot', 'app.m365', 'app.phone-link', 'app.sticky-notes', 'ads.tips') 'app.outlook,app.teams,app.copilot,app.m365'
+
+    $ends = Complete-TestWorker $one
+    Assert ($ends['app.outlook'].Status -eq 'failed' -and $ends['app.outlook'].Message -eq $timeout) ('the app that hung was not reported as cut off: ' + $ends['app.outlook'].Message)
+    foreach ($id in 'app.3d-viewer', 'app.teams', 'ads.tips') { Assert ($ends[$id].Status -eq 'ok') ($id + ' did not go through next to a step that hung') }
+
+    $ends = Complete-TestWorker $two
+    Assert ($ends['privacy.recall'].Status -eq 'failed' -and $ends['privacy.recall'].Message -eq $lost) ('the step the process died in was not reported: ' + $ends['privacy.recall'].Message)
+    Assert ($ends['privacy.service.diagtrack'].Status -eq 'failed' -and $ends['privacy.service.diagtrack'].Message -eq $timeout) 'the service that hung was not reported as cut off'
+    foreach ($id in 'privacy.error-reports', 'privacy.task.appraiser') { Assert ($ends[$id].Status -eq 'ok') ($id + ' did not go through after the process had been replaced') }
+
+    # After four removals in a row that did not finish, the apps that are left are not
+    # tried, and the settings still are.
+    $ends = Complete-TestWorker $three
+    foreach ($id in 'app.outlook', 'app.teams', 'app.copilot', 'app.m365') { Assert ($ends[$id].Message -eq $timeout) ($id + ' was not cut off') }
+    foreach ($id in 'app.phone-link', 'app.sticky-notes') { Assert ($ends[$id].Status -eq 'failed' -and $ends[$id].Message -eq $busy) ($id + ' was tried although Windows was busy with its apps') }
+    Assert ($ends['ads.tips'].Status -eq 'ok') 'the settings did not go through after the apps had been given up on'
+}
+
+# The same with a run that really changes something. A copy of the tool gets a catalog
+# of three made-up settings, all under the tests' own registry key. The second one
+# hangs: one process does the first and is stopped, another does the third. What both
+# changed has to be in the one journal, and reverting has to put all of it back.
+Check 'a real run with a step that hangs changes what it should, notes all of it, and is reverted in full' {
+    $copy = Join-Path $temp 'tool-copy'
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $copy 'catalog'))
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $copy 'lang'))
+    foreach ($name in 'Debloater.ps1', 'Debloater.Engine.psm1', 'version.txt') { Copy-Item -LiteralPath (Join-Path $src $name) -Destination $copy }
+    Copy-Item -Path (Join-Path $src 'lang\*.json') -Destination (Join-Path $copy 'lang')
+    $path = 'HKCU\Software\DebloaterSelfTest\Run'
+    function New-Made { param([string]$Id, [string[]]$Names)
+        return [pscustomobject]@{ id = $Id; page = 'ads'; group = 'tips'; recommended = $true
+            registry = @($Names | ForEach-Object { [pscustomobject]@{ path = $path; name = $_; value = 1 } }) }
+    }
+    Write-DebloaterJson ([pscustomobject]@{ items = @((New-Made 'made.one' 'One', 'OneNew'), (New-Made 'made.two' 'Two'), (New-Made 'made.three' 'Three')) }) (Join-Path $copy 'catalog\tweaks.json')
+    Write-DebloaterJson ([pscustomobject]@{ items = @() }) (Join-Path $copy 'catalog\apps.json')
+
+    $key = 'HKCU:\Software\DebloaterSelfTest\Run'
+    function Get-Made { param([string]$Name) return (Get-DebloaterRegValue 'Registry::HKEY_CURRENT_USER\Software\DebloaterSelfTest\Run' $Name) }
+    try {
+        if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }
+        [void](New-Item -Path $key -Force)
+        [void](New-ItemProperty -Path $key -Name 'One' -Value 5 -PropertyType DWord -Force)
+        [void](New-ItemProperty -Path $key -Name 'Two' -Value 7 -PropertyType DWord -Force)
+        [void](New-ItemProperty -Path $key -Name 'Untouched' -Value 'keep me' -PropertyType String -Force)
+
+        $run = Start-TestWorker 'real-run' 'User' @('made.one', 'made.two', 'made.three') 'made.two' -Entry (Join-Path $copy 'Debloater.ps1') -Real
+        $ends = Complete-TestWorker $run
+        Assert ($ends['made.one'].Status -eq 'ok' -and $ends['made.three'].Status -eq 'ok') 'the steps around the one that hung did not go through'
+        Assert ($ends['made.two'].Status -eq 'failed' -and $ends['made.two'].Message -eq (Get-DebloaterText 'msg.timeout')) 'the step that hung was not cut off'
+        Assert ((Get-Made 'One').Value -eq 1 -and (Get-Made 'OneNew').Value -eq 1 -and (Get-Made 'Three').Value -eq 1) 'a setting of a step that went through was not set'
+        Assert ((Get-Made 'Two').Value -eq 7) 'the setting of the step that hung was changed'
+
+        # Two processes wrote this journal, one after the other.
+        $notes = @(Read-DebloaterJournal $run.Dir 'User')
+        Assert ((@($notes | ForEach-Object { $_.Name }) -join ',') -eq 'One,OneNew,Three') ('the journal holds: ' + (@($notes | ForEach-Object { $_.Name }) -join ','))
+        Assert ([bool]$notes[0].Existed -and [int]$notes[0].OldValue -eq 5 -and -not [bool]$notes[1].Existed) 'the journal does not say how things were before'
+        Assert (-not (Test-Path (Join-Path $run.Dir 'journal-user.json.new'))) 'a half-written journal was left behind'
+
+        $undo = Start-TestWorker 'real-run' 'User' @() '' -Entry (Join-Path $copy 'Debloater.ps1') -Undo
+        Assert ($undo.Process.WaitForExit(120000)) 'the worker that reverts did not finish'
+        $events = @(Read-DebloaterLines $undo.Progress | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+        Assert (@($events | Where-Object { $_.status -eq 'ok' }).Count -eq 3 -and @($events | Where-Object { $_.status -in 'failed', 'fatal' }).Count -eq 0) 'reverting did not put back all three changes'
+        Assert ((Get-Made 'One').Value -eq 5 -and (Get-Made 'Two').Value -eq 7) 'a value that was there before was not put back'
+        Assert (-not (Get-Made 'OneNew').Exists -and -not (Get-Made 'Three').Exists) 'a value the run created was not removed again'
+        Assert ((Get-Made 'Untouched').Value -eq 'keep me') 'an unrelated value was lost'
+    } finally {
+        if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }
+    }
+}
+
 Check 'history reports what each run got done' {
     $runDir = Join-Path $env:DEBLOATER_DATA 'runs\2000-01-01_00-00-00'
     [void](New-Item -ItemType Directory -Force -Path $runDir)
@@ -857,6 +1022,69 @@ Check 'revert brings a removed app back from the copy Windows keeps, and says so
         Remove-Variable -Name DebloaterTestApps -Scope Global -ErrorAction SilentlyContinue
     }
     Assert ((Get-Command Get-AppxPackage).CommandType -eq 'Cmdlet') 'the stand-in for Get-AppxPackage was left behind'
+}
+
+# Windows can sit on the removal of an app for a long time, and the worker waiting for
+# it is then stopped. Whether the app went in the end is found out later, so the
+# attempt has to be on file before Windows is asked. Stand-ins again: one app that goes,
+# one that Windows refuses to remove.
+Check 'the removal of an app is noted as an attempt before Windows is asked, and counts as a removal only once the app is gone' {
+    $runDir = Join-Path $env:TEMP ('debloater-apps-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Force -Path $runDir)
+    $file = Join-Path $runDir 'journal-user.json'
+    $global:DebloaterTestApps = @{ Present = @{ 'Contoso.Goes' = $true; 'Contoso.Locked' = $true }; OnFile = @(); File = $file }
+    function global:Get-AppxPackage {
+        [CmdletBinding()] param([string]$Name)
+        if ($global:DebloaterTestApps.Present[$Name]) {
+            [pscustomobject]@{ Name = $Name; PackageFullName = ($Name + '_1.0.0.0_x64__8wekyb3d8bbwe'); PackageFamilyName = ($Name + '_8wekyb3d8bbwe') }
+        }
+    }
+    function global:Remove-AppxPackage {
+        [CmdletBinding()] param([string]$Package)
+        # What the journal file holds at the moment Windows is asked.
+        $global:DebloaterTestApps.OnFile = @(Get-Content -LiteralPath $global:DebloaterTestApps.File -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+        $name = $Package.Split('_')[0]
+        if ($name -eq 'Contoso.Locked') { throw 'Deployment failed: the package is in use.' }
+        $global:DebloaterTestApps.Present.Remove($name)
+    }
+    function New-TestApp {
+        param([string]$Id, [string]$Package)
+        return [pscustomobject]@{
+            Id = $Id; Kind = 'app'; Page = 'apps'; Group = 'remove'; Row = ''; Recommended = $true; Insider = $false
+            Title = $Id; NoteKey = ''; Packages = @($Package); Actions = @(); Registry = @(); Services = @(); Tasks = @(); Firewall = @()
+        }
+    }
+    try {
+        $journal = Open-DebloaterJournal $file
+        [void](Invoke-DebloaterItem (New-TestApp 'app.goes' 'Contoso.Goes') 'User' $null $false $journal)
+        $onFile = @($global:DebloaterTestApps.OnFile)
+        Assert ($onFile.Count -eq 1 -and $onFile[0].Name -eq 'Contoso.Goes' -and [bool]$onFile[0].Pending) 'the attempt was not on file when Windows was asked to remove the app'
+        $notes = @(Read-DebloaterJournal $runDir 'User')
+        Assert ($notes.Count -eq 1 -and $null -eq (Get-OptionalProperty $notes[0] 'Pending')) 'a removal that went through is still noted as an attempt'
+        Assert ($notes[0].Kind -eq 'app' -and $notes[0].Family -eq 'Contoso.Goes_8wekyb3d8bbwe') 'the note of a removed app does not say how to bring it back'
+
+        # One that Windows refuses leaves no note.
+        $said = ''
+        try { [void](Invoke-DebloaterItem (New-TestApp 'app.locked' 'Contoso.Locked') 'User' $null $false $journal) } catch { $said = $_.Exception.Message }
+        Assert ($said -like '*in use*') ('the refusal was not passed on: ' + $said)
+        Assert (@(Read-DebloaterJournal $runDir 'User').Count -eq 1) 'a removal that Windows refused was noted'
+
+        # A worker that was stopped while Windows was still at it leaves the attempt on
+        # file. While the app is there it was never removed; once it is gone, it was.
+        Add-DebloaterJournal $journal ([pscustomobject]@{ Kind = 'app'; Item = 'app.cut'; Title = 'Cut'; Name = 'Contoso.Cut'; Family = 'Contoso.Cut_8wekyb3d8bbwe'; Pending = $true })
+        $global:DebloaterTestApps.Present['Contoso.Cut'] = $true
+        Assert (@(Get-DebloaterJournal $runDir 'User' | Where-Object { $_.Name -eq 'Contoso.Cut' }).Count -eq 0) 'an app that is still installed counts as removed'
+        $global:DebloaterTestApps.Present.Remove('Contoso.Cut')
+        $cut = @(Get-DebloaterJournal $runDir 'User' | Where-Object { $_.Name -eq 'Contoso.Cut' })
+        Assert ($cut.Count -eq 1 -and (Test-DebloaterEntryUndoable $cut[0])) 'an app that went after its worker was stopped is not something Revert can bring back'
+        Assert (@(Read-DebloaterJournal $runDir 'User').Count -eq 2) 'reading the journal changed it'
+    } finally {
+        Close-DebloaterJournal
+        Remove-Item -Path Function:\Get-AppxPackage, Function:\Remove-AppxPackage -ErrorAction SilentlyContinue
+        Remove-Variable -Name DebloaterTestApps -Scope Global -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Assert ((Get-Command Remove-AppxPackage).CommandType -eq 'Cmdlet') 'the stand-in for Remove-AppxPackage was left behind'
 }
 
 # ---------------------------------------------------------------- Updates

@@ -509,20 +509,22 @@ function Update-State {
 # while it ran in place nothing in the window could move. If the other thread cannot
 # be set up, or reports a problem, the scan is done in place after all.
 function Start-StateScan {
-    param([scriptblock]$Then)
+    # -Stalled: for the self-test, a scan that never comes back.
+    param([scriptblock]$Then, [switch]$Stalled)
     # A demo pretends, so there is nothing to look at.
-    if ($script:Demo) { Update-State; & $Then; return }
+    if ($script:Demo -and -not $Stalled) { Update-State; & $Then; return }
     $shell = $null
     try {
         $shell = [powershell]::Create()
         [void]$shell.AddScript({
-            param($ModulePath)
+            param($ModulePath, $Stalled)
+            if ($Stalled) { Start-Sleep -Seconds 86400 }
             Import-Module $ModulePath -Force
             $state = Get-DebloaterState -Catalog @(Get-DebloaterCatalog)
             $result = @{}
             foreach ($key in @($state.Keys)) { $result[[string]$key] = [string]$state[$key].State }
             $result
-        }.ToString()).AddArgument((Join-Path $PSScriptRoot 'Debloater.Engine.psm1'))
+        }.ToString()).AddArgument((Join-Path $PSScriptRoot 'Debloater.Engine.psm1')).AddArgument([bool]$Stalled)
         $handle = $shell.BeginInvoke()
     } catch {
         if ($shell) { $shell.Dispose() }
@@ -532,11 +534,24 @@ function Start-StateScan {
     }
     $timer = New-Object Windows.Threading.DispatcherTimer
     $timer.Interval = [TimeSpan]::FromMilliseconds(40)
-    $script:ScanJob = @{ Shell = $shell; Handle = $handle; Timer = $timer; Then = $Then }
+    $script:ScanJob = @{ Shell = $shell; Handle = $handle; Timer = $timer; Then = $Then; Clock = [Diagnostics.Stopwatch]::StartNew() }
     $timer.Add_Tick({
         Invoke-Guarded {
             $job = $script:ScanJob
-            if (-not $job -or -not $job.Handle.IsCompleted) { return }
+            if (-not $job) { return }
+            if (-not $job.Handle.IsCompleted) {
+                if ($job.Clock.Elapsed.TotalSeconds -lt $script:ScanPatience) { return }
+                # Which apps are installed is asked of a Windows service, and that one can
+                # be too busy to answer: the same thing that holds up the removal of an
+                # app. The window does not wait for it for good. It reads everything else
+                # itself, which takes a moment, and keeps what it knew about the apps.
+                $job.Timer.Stop()
+                $script:ScanJob = $null
+                try { [void]$job.Shell.BeginStop($null, $null) } catch {}
+                Set-State (Get-DebloaterState -Catalog $script:Catalog -Demo:$script:Demo -KnownApps (Get-KnownApps))
+                & $job.Then
+                return
+            }
             $job.Timer.Stop()
             $script:ScanJob = $null
             $result = $null
@@ -555,6 +570,21 @@ function Start-StateScan {
         }
     })
     $timer.Start()
+}
+
+# The apps that were on this PC the last time Windows said which are, in the form
+# Get-DebloaterState takes them: for when Windows does not answer now. An app that a
+# run has just removed is then still listed until the next look, which is the careful
+# way to be wrong.
+function Get-KnownApps {
+    $known = @{}
+    if (-not $script:State) { return $known }
+    foreach ($item in $script:Catalog) {
+        $before = $script:State[$item.Id]
+        if (-not $before -or [string]$before.State -ne 'todo') { continue }
+        foreach ($name in @($item.Packages)) { $known[([string]$name).ToLowerInvariant()] = $true }
+    }
+    return $known
 }
 
 # Takes over a table of item id -> state as the current picture of the PC.
@@ -2036,6 +2066,12 @@ function Start-Run {
         Problem    = ''
         ActiveLane = ''
         Queue      = New-Object System.Collections.Queue
+        # The step that is being worked on, since when, what it says about itself, and
+        # what the line under the bar shows at the moment (see Update-RunNote).
+        Running    = ''
+        Since      = New-Object Diagnostics.Stopwatch
+        Note       = ''
+        Shown      = ''
     }
     foreach ($report in @($Reports)) { if ($report) { $script:Run.Queue.Enqueue($report) } }
 
@@ -2059,6 +2095,23 @@ function Show-ProgressNote {
     param([string]$Text)
     $script:Ui.ProgressNote.Text = $Text
     if ($Text) { $script:Ui.ProgressNote.Visibility = 'Visible' } else { $script:Ui.ProgressNote.Visibility = 'Collapsed' }
+}
+
+# The line under the bar while a run is going. A step that has been at it for a while
+# is named, with what happens if it never ends: a bar that stands still and says nothing
+# looks like a tool that has hung. A step that knows how far it is says that instead.
+# Otherwise the line holds what went wrong with the run, if anything did.
+function Update-RunNote {
+    $run = $script:Run
+    $text = [string]$run.Problem
+    if ($run.Running -and $run.Queue.Count -eq 0) {
+        if ($run.Note) { $text = $run.Note }
+        elseif ($run.Since.Elapsed.TotalSeconds -ge $script:SlowAfter) { $text = T 'progress.slow' (Get-RunItemTitle $run.Running) }
+    }
+    if ($text -ne $run.Shown) {
+        $run.Shown = $text
+        Show-ProgressNote $text
+    }
 }
 
 # An item is about to be worked on: its lane comes forward and the heading names its area.
@@ -2130,8 +2183,12 @@ function Start-RunPhase {
     $suffix = ''
     if ($run.Undo) { $suffix = '-undo' }
     $progressPath = Join-Path $run.Dir ('progress-' + $scope.ToLowerInvariant() + $suffix + '.jsonl')
+    # Lines that are there already are from an earlier go at the same thing: a revert
+    # that was started before and not finished.
+    $before = @(Read-DebloaterLines $progressPath).Count
     $entry = Join-Path $PSScriptRoot 'Debloater.ps1'
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $entry + '" -Worker -PlanPath "' + $run.PlanPath + '" -Scope ' + $scope
+    # -NonInteractive: a question nobody can see must fail, not wait for an answer.
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $entry + '" -Worker -PlanPath "' + $run.PlanPath + '" -Scope ' + $scope
     if ($run.Undo) { $arguments += ' -Undo' }
 
     $process = $null
@@ -2143,12 +2200,14 @@ function Start-RunPhase {
             Invoke-UiIdle
             $process = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -PassThru
             Show-ProgressNote ''
+            $run.Shown = ''
         } else {
             $process = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru
         }
     } catch {
         $run.Problem = T 'progress.admin.declined'
         Show-ProgressNote $run.Problem
+        $run.Shown = $run.Problem
         foreach ($id in @($run.Parts[$scope].Keys)) {
             $parts = [int]$run.Parts[$scope][$id]
             # The other worker can still do its share of the same item, so only mark it
@@ -2160,7 +2219,17 @@ function Start-RunPhase {
         Update-RunCounter
         return
     }
-    $run.Current = @{ Scope = $scope; Process = $process; Path = $progressPath; Lines = 0; ExitTicks = 0; Ended = $false }
+    $run.Current = New-RunWorker $scope $process $progressPath $before
+}
+
+# What the window keeps about a worker: where it writes, how much of that has been read,
+# and for how long it has said nothing.
+function New-RunWorker {
+    param([string]$Scope, $Process, [string]$Path, [int]$Lines)
+    return @{
+        Scope = $Scope; Process = $Process; Path = $Path; Lines = $Lines; ExitTicks = 0; Ended = $false
+        Quiet = [double]0; Tick = [Diagnostics.Stopwatch]::StartNew()
+    }
 }
 
 # One tick of the run: collect what the worker wrote, play a little of it, move on.
@@ -2172,14 +2241,23 @@ function Update-RunProgress {
         $current = $run.Current
         if ($current -and -not $current.Ended) {
             $lines = @(Read-DebloaterLines $current.Path)
+            # For how long the worker has said nothing. It is counted a tick at a time,
+            # so that a PC that slept in the middle of a run does not wake up to a
+            # worker that "has been silent" for all the hours it was asleep.
+            $passed = [Math]::Min([double]1, $current.Tick.Elapsed.TotalSeconds)
+            $current.Tick.Restart()
+            if ($current.Lines -lt $lines.Count) { $current.Quiet = 0 } else { $current.Quiet += $passed }
             while ($current.Lines -lt $lines.Count) {
                 $line = $lines[$current.Lines]
                 $current.Lines++
                 if (-not $line.Trim()) { continue }
                 $step = $null
                 try { $step = $line | ConvertFrom-Json } catch { continue }
-                if ([string]$step.status -eq 'done') { $current.Ended = $true; break }
-                $run.Queue.Enqueue(@{ Id = [string]$step.id; Status = [string]$step.status; Message = [string]$step.message })
+                $status = [string]$step.status
+                if ($status -eq 'done') { $current.Ended = $true; break }
+                # Signs of life, and the worker's own bookkeeping: heard, nothing to show.
+                if ($status -in 'beat', 'alive', 'end') { continue }
+                $run.Queue.Enqueue(@{ Id = [string]$step.id; Status = $status; Message = [string]$step.message })
             }
             if (-not $current.Ended) {
                 $exited = $false
@@ -2191,6 +2269,13 @@ function Update-RunProgress {
                         $run.Queue.Enqueue(@{ Id = ''; Status = 'fatal'; Message = (T 'progress.worker.failed') })
                         $current.Ended = $true
                     }
+                } elseif ($current.Quiet -ge $script:WorkerSilence) {
+                    # A worker writes a line every few seconds even while a step keeps it
+                    # waiting. One that has said nothing for this long is lost: the run
+                    # goes on without it, and what it did not get to counts as skipped.
+                    $run.Queue.Enqueue(@{ Id = ''; Status = 'fatal'; Message = (T 'progress.worker.failed') })
+                    $current.Ended = $true
+                    try { $current.Process.Kill() } catch {}
                 }
             }
         }
@@ -2201,13 +2286,15 @@ function Update-RunProgress {
         while ($run.Queue.Count -gt 0 -and $budget -gt 0) {
             $report = $run.Queue.Dequeue()
             switch ([string]$report.Status) {
-                'start'  { Start-RunItem $report.Id }
-                'ok'     { Complete-RunPart $report.Id 'ok' $report.Message; $budget-- }
-                'failed' { Complete-RunPart $report.Id 'failed' $report.Message; $budget-- }
-                'fatal'  { $run.Problem = $report.Message; Show-ProgressNote $report.Message }
+                'start'  { Start-RunItem $report.Id; $run.Running = [string]$report.Id; $run.Note = ''; $run.Since.Restart() }
+                'ok'     { Complete-RunPart $report.Id 'ok' $report.Message; $run.Running = ''; $run.Note = ''; $budget-- }
+                'failed' { Complete-RunPart $report.Id 'failed' $report.Message; $run.Running = ''; $run.Note = ''; $budget-- }
+                'note'   { $run.Note = [string]$report.Message }
+                'fatal'  { $run.Problem = $report.Message; $run.Running = ''; $run.Note = '' }
             }
         }
         Update-RunCounter
+        Update-RunNote
 
         if ($run.Queue.Count -eq 0) {
             if ($run.Current -and $run.Current.Ended) { $run.Current = $null }
@@ -2223,6 +2310,11 @@ function Update-RunProgress {
 function Complete-Run {
     $run = $script:Run
     if ($script:Timer) { $script:Timer.Stop() }
+    # Nothing is being worked on any more, so the line under the bar is back to what
+    # went wrong with the run, or to nothing.
+    $run.Running = ''
+    $run.Note = ''
+    Update-RunNote
     # Anything a worker never reached counts as skipped.
     foreach ($step in $script:Steps) {
         if ($step.Status -in 'pending', 'running') { $step.Status = 'skipped'; $step.StatusText = T 'status.skipped' }
@@ -3672,6 +3764,85 @@ function Invoke-TestApply {
     }
 }
 
+# A run with a step that takes long, and then a worker that goes silent, played from a
+# file the way a real worker writes one. The line under the bar names the slow step, a
+# note from the worker takes its place, both go when the step ends, and the run does
+# not wait for a worker that is lost.
+function Invoke-TestSlowStep {
+    param([string]$Dir)
+    $ui = $script:Ui
+    $ids = @($script:Catalog | Where-Object { $_.Page -eq 'apps' } | Select-Object -First 2 | ForEach-Object { $_.Id })
+    $file = Join-Path $Dir 'slow-progress.jsonl'
+    if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+    $keep = @{ Slow = $script:SlowAfter; Silence = $script:WorkerSilence; Applied = $script:LastApplied; Done = @{} }
+    if ($script:Demo) { foreach ($id in @($script:DemoDone.Keys)) { $keep.Done[$id] = $true } }
+    $script:SlowAfter = 0.4
+    try {
+        $parts = @{ Admin = @{}; User = @{} }
+        foreach ($id in $ids) { $parts.User[$id] = 1 }
+        # A made-up report keeps Start-Run from starting a worker of its own.
+        Start-Run -RunDir '' -PlanPath '' -Ids $ids -Parts $parts -Undo $false -Reports @(@{ Id = ''; Status = 'beat'; Message = '' })
+        $script:Run.Current = New-RunWorker 'User' $null $file 0
+
+        Write-DebloaterProgress $file $ids[0] 'start' ''
+        Wait-DebloaterUi { $script:Run.Shown } 20
+        $slow = T 'progress.slow' (Get-RunItemTitle $ids[0])
+        if ($ui.ProgressNote.Visibility -ne 'Visible' -or [string]$ui.ProgressNote.Text -ne $slow) { throw 'A step that takes long is not named under the bar.' }
+        Save-DebloaterScreenshot (Join-Path $Dir 'progress-slow.png') -Now
+
+        # Signs of life change nothing that is shown.
+        Write-DebloaterProgress $file $ids[0] 'alive' '' @{ limit = 120 }
+        Write-DebloaterProgress $file '' 'beat' ''
+        Wait-DebloaterUi { $false } 1 -Quiet
+        if ([string]$ui.ProgressNote.Text -ne $slow) { throw 'A sign of life from the worker changed what the run shows.' }
+        if ($script:Run.Finished -ne 0 -or $script:Mode -ne 'progress') { throw 'A sign of life from the worker was taken for a finished step.' }
+
+        Write-DebloaterProgress $file $ids[0] 'note' 'Downloading 12 online-only files (1.4 GB)'
+        Wait-DebloaterUi { [string]$ui.ProgressNote.Text -like 'Downloading 12*' } 20
+        Write-DebloaterProgress $file $ids[0] 'failed' (T 'msg.timeout')
+        Wait-DebloaterUi { $script:Run.Finished -eq 1 } 20
+        Wait-DebloaterUi { $false } 1 -Quiet
+        if ($ui.ProgressNote.Visibility -eq 'Visible') { throw 'The note of a step stayed after the step had ended.' }
+        if ((Get-Step $ids[0]).Status -ne 'failed') { throw 'A step that was cut off does not count as failed.' }
+
+        # The second step begins and the worker is never heard from again.
+        Write-DebloaterProgress $file $ids[1] 'start' ''
+        Wait-DebloaterUi { $script:Run.Running -eq $ids[1] } 20
+        $script:WorkerSilence = 1
+        Wait-DebloaterUi { $script:Mode -eq 'result' } 60
+        if ([string]$script:Run.Problem -ne (T 'progress.worker.failed')) { throw 'A worker that went silent was not reported.' }
+        if ((Get-Step $ids[1]).Status -ne 'skipped') { throw 'The step of a worker that went silent does not count as skipped.' }
+        if ([string]$ui.ProgressNote.Text -ne (T 'progress.worker.failed')) { throw 'The finished run does not say that its worker was lost.' }
+        Invoke-TestClick $ui.BtnProgressDone
+        if ($script:Mode -ne 'browse' -or $script:CurrentPage -ne 'home') { throw 'Done did not return to the overview after a run with a lost worker.' }
+    } finally {
+        $script:SlowAfter = $keep.Slow
+        $script:WorkerSilence = $keep.Silence
+        # This run was a made-up one: what the window knows about earlier runs is put back.
+        $script:LastApplied = $keep.Applied
+        if ($script:Demo) { $script:DemoDone = $keep.Done }
+    }
+}
+
+# Windows may not answer when it is asked which apps are installed. The window then
+# goes on with what it knew before, and does not wait for good.
+function Invoke-TestStalledScan {
+    $before = @{}
+    foreach ($item in $script:Catalog) { $before[$item.Id] = [string]$script:State[$item.Id].State }
+    $keep = $script:ScanPatience
+    $script:ScanPatience = 1
+    $script:TestScanReturned = $false
+    try {
+        Start-StateScan -Stalled { $script:TestScanReturned = $true }
+        Wait-DebloaterUi { $script:TestScanReturned } 30
+    } finally {
+        $script:ScanPatience = $keep
+    }
+    if ($script:ScanJob) { throw 'A look at the PC that never came back was left waiting.' }
+    $changed = @($script:Catalog | Where-Object { [string]$script:State[$_.Id].State -ne $before[$_.Id] } | ForEach-Object { $_.Id })
+    if ($changed.Count -gt 0) { throw ('A look at the PC that never came back changed what the window knows: ' + ($changed -join ', ')) }
+}
+
 # Opens the proof list with the button given, waits until Windows has been read, and
 # returns the number of lines in it.
 function Invoke-TestProof {
@@ -4162,6 +4333,9 @@ function Invoke-DebloaterSelfTest {
         # Every item that went through a run successfully, counted once.
         $report.done = $okIds.Count
 
+        Invoke-TestSlowStep $dir
+        Invoke-TestStalledScan
+
         Select-TestNav 'history'
         Save-DebloaterScreenshot (Join-Path $dir 'history.png')
 
@@ -4209,6 +4383,13 @@ function Show-DebloaterWindow {
     $script:SelfTestError = $null
     $script:CutTexts = $null
     $script:OfferedSize = $null
+    # Seconds after which a step counts as slow and the run says so, and seconds of
+    # silence after which a worker counts as lost. A worker's supervisor writes a line
+    # every five seconds, and gets two minutes to start, on a PC that is busy.
+    $script:SlowAfter = 12
+    $script:WorkerSilence = 150
+    # Seconds a look at the PC may take before the window goes on without the list of apps.
+    $script:ScanPatience = 60
     # A self-test must never change the PC, whatever else was passed.
     $script:DryRun = ([bool]$DryRun -or [bool]$SelfTestDir)
     $script:Demo = [bool]$Demo

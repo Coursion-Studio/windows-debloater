@@ -299,6 +299,7 @@
   "progress.admin.prompt": "Waiting for administrator permission...",
   "progress.admin.declined": "Administrator permission was not given, so machine-wide settings were skipped.",
   "progress.worker.failed": "The background step stopped unexpectedly. See the log folder.",
+  "progress.slow": "Taking longer than usual: {0}. If it does not finish, it is left out and the run goes on.",
   "undo.title": "Reverting",
   "undo.done": "Reverted",
   "undo.summary": "{0} changes reverted. Sign out or restart to finish.",
@@ -546,6 +547,8 @@
 
   "msg.nothing": "Nothing to change",
   "msg.unknown": "Unknown item",
+  "msg.timeout": "This did not finish in time and was left out. Try again later.",
+  "msg.apps.busy": "Left out: Windows is busy with its apps right now, probably updating them. Run Debloat again in a few minutes.",
   "msg.app.removed": "Removed {0}",
   "msg.app.would": "Would remove {0}",
   "msg.reg.set": "Set {0} = {1}",

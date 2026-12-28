@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1 - 2026-12-28
+
+A run that cannot get stuck.
+
+- **A step that hangs no longer holds the run up.** A run could stop half-way and never go on when one step did not finish, such as the removal of an app that Windows was busy updating on a freshly installed PC. Every step now has a time limit: one that does not finish is cut off and listed as failed, and the run goes on with the next. Press Debloat again later for what was left.
+- When several app removals in a row do not finish, the apps that are left are not waited for one by one: they are kept for the next run, and the settings still go through.
+- A step that takes long is named under the bar while it runs, so a bar that stands still no longer looks like a tool that has hung.
+- Stopping the telemetry service, removing OneDrive and bringing OneDrive back with Revert now wait for a limited time, not for as long as Windows takes. The same goes for the look at the PC after a run: when Windows does not say which apps are installed, the window goes on with what it knew.
+- What a run changes is written down change by change, so Revert knows about all of it even when a step was cut off.
+
 ## 0.7.0 - 2026-12-14
 
 Two more languages.

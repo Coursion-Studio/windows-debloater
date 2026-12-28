@@ -294,6 +294,113 @@ function Format-DebloaterSize {
     return ('{0:N0} KB' -f [Math]::Ceiling($Bytes / 1KB))
 }
 
+# ================================================================ Journal
+#
+# What a run changed, written down so that Revert can put it back. Each note is made
+# before the change it is about. While a worker does the work the file is written at
+# once, every time: a worker that is stopped in the middle of a step, because the step
+# hung, must not take its notes with it.
+
+$script:JournalPath = ''
+
+# The journal of a worker: what the file already holds, which is something when the
+# worker carries on where another one was stopped, and from then on every new note.
+function Open-DebloaterJournal {
+    param([string]$Path)
+    $journal = New-Object System.Collections.ArrayList
+    if ($Path -and (Test-Path -LiteralPath $Path)) {
+        foreach ($entry in @(Read-DebloaterJson $Path | ForEach-Object { $_ })) { if ($null -ne $entry) { [void]$journal.Add($entry) } }
+    }
+    $script:JournalPath = $Path
+    return , $journal
+}
+
+function Close-DebloaterJournal { $script:JournalPath = '' }
+
+# Written beside the file and then put in its place, so the file is always a whole one.
+function Save-DebloaterJournal {
+    param([System.Collections.ArrayList]$Journal)
+    if (-not $script:JournalPath) { return }
+    $new = $script:JournalPath + '.new'
+    Write-DebloaterJson $Journal.ToArray() $new
+    # [NullString]: "no backup copy". A plain $null would be handed over as an empty path.
+    if (Test-Path -LiteralPath $script:JournalPath) { [IO.File]::Replace($new, $script:JournalPath, [NullString]::Value) }
+    else { [IO.File]::Move($new, $script:JournalPath) }
+}
+
+function Add-DebloaterJournal {
+    param([System.Collections.ArrayList]$Journal, $Entry)
+    [void]$Journal.Add($Entry)
+    Save-DebloaterJournal $Journal
+}
+
+# ================================================================ Signs of life
+#
+# A step that takes long says so, or the worker's supervisor takes it for stuck and
+# stops it (see Invoke-DebloaterWorker). Outside a worker these do nothing.
+
+$script:ProgressPath = ''
+$script:ProgressId = ''
+$script:AliveClock = $null
+# How many app removals in a row were stopped for taking too long.
+$script:AppTrouble = 0
+
+# How long, in seconds, a worker may be silent before it is taken for stuck.
+function Get-DebloaterPatience {
+    param([string]$For)
+    switch ($For) {
+        # An app that Windows is busy with can hold its removal up for good. The first
+        # one gets two minutes, since a large app on a slow disk can really need one.
+        # After that, Windows is known to be busy and the next ones get less.
+        'App' {
+            if ($script:AppTrouble -ge 2) { return 15 }
+            if ($script:AppTrouble -eq 1) { return 40 }
+            return 120
+        }
+        # Registering a package again, to bring an app back.
+        'Register' { return 180 }
+        # A worker that has not said anything since it was started.
+        'Launch' { return 120 }
+    }
+    return 90
+}
+
+# After this many removals in a row that did not finish, the apps that are left are not
+# tried: Windows is busy with its apps, and each one would only be waited for in vain.
+function Test-DebloaterAppsBusy { return ($script:AppTrouble -ge 4) }
+
+# "Still at it." With -Seconds, also how long the next thing may take; with -Note, a
+# line for the window to show. A loop may call this for every file: without -Seconds
+# it is written at most once a second.
+function Write-DebloaterAlive {
+    param([int]$Seconds = 0, [string]$Note = '')
+    if (-not $script:ProgressPath) { return }
+    if (-not $Seconds -and $script:AliveClock -and $script:AliveClock.ElapsedMilliseconds -lt 1000) { return }
+    if (-not $script:AliveClock) { $script:AliveClock = New-Object Diagnostics.Stopwatch }
+    $script:AliveClock.Restart()
+    $status = 'alive'
+    if ($Note) { $status = 'note' }
+    $more = @{}
+    if ($Seconds) { $more.limit = $Seconds }
+    Write-DebloaterProgress $script:ProgressPath $script:ProgressId $status $Note $more
+}
+
+# Starts a program and waits for that program alone, not for whatever it starts in
+# turn, and for no longer than $Seconds. (Start-Process -Wait waits for both, for as
+# long as it takes: an installer that leaves a program running is then waited for
+# until that program is closed.) True when the program ended in time.
+function Wait-DebloaterProgram {
+    param([string]$File, [string]$Arguments, [int]$Seconds)
+    if ($Arguments) { $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru }
+    else { $process = Start-Process -FilePath $File -PassThru }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $process.WaitForExit(500)) {
+        if ($clock.Elapsed.TotalSeconds -ge $Seconds) { return $false }
+        Write-DebloaterAlive
+    }
+    return $true
+}
+
 # ================================================================ Language
 
 function ConvertTo-DebloaterHashtable {
@@ -641,8 +748,13 @@ function Invoke-ActionSetDesktopPicture {
     if ($DryRun) { return @(Get-DebloaterText 'msg.desktop.would') }
     Initialize-DebloaterNative
     $previous = Get-DebloaterDesktopPictureSource
-    if (-not [Debloater.Native]::SystemParametersInfo(0x14, 0, $target, 3)) { throw (Get-DebloaterText 'msg.desktop.failed') }
-    [void]$Journal.Add([pscustomobject]@{ Kind = 'wallpaper'; Item = $Item.Id; Previous = $previous })
+    $entry = [pscustomobject]@{ Kind = 'wallpaper'; Item = $Item.Id; Previous = $previous }
+    Add-DebloaterJournal $Journal $entry
+    if (-not [Debloater.Native]::SystemParametersInfo(0x14, 0, $target, 3)) {
+        $Journal.Remove($entry)
+        Save-DebloaterJournal $Journal
+        throw (Get-DebloaterText 'msg.desktop.failed')
+    }
     return @(Get-DebloaterText 'msg.desktop.set')
 }
 
@@ -666,7 +778,7 @@ function Invoke-ActionSetLockScreenPicture {
         $setTask = $asTaskAction.Invoke(
             $null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
         if (-not $setTask.Wait(30000)) { throw 'timed out setting the picture' }
-        [void]$Journal.Add([pscustomobject]@{ Kind = 'lock'; Item = $Item.Id })
+        Add-DebloaterJournal $Journal ([pscustomobject]@{ Kind = 'lock'; Item = $Item.Id })
         return @(Get-DebloaterText 'msg.lock.set')
     } catch {
         # Not fatal: Spotlight is switched off by the registry part of the same item.
@@ -689,7 +801,7 @@ function Invoke-ActionRemoveEdgeAutostart {
     foreach ($name in Get-DebloaterEdgeAutostartNames) {
         if ($DryRun) { $messages += (Get-DebloaterText 'msg.edge.would' $name); continue }
         $current = Get-DebloaterRegValue $run $name
-        [void]$Journal.Add([pscustomobject]@{ Kind = 'run'; Item = $Item.Id; Path = $run; Name = $name; Value = $current.Value; ValueKind = $current.Kind })
+        Add-DebloaterJournal $Journal ([pscustomobject]@{ Kind = 'run'; Item = $Item.Id; Path = $run; Name = $name; Value = $current.Value; ValueKind = $current.Kind })
         Remove-ItemProperty -LiteralPath $run -Name $name
         $messages += (Get-DebloaterText 'msg.edge.removed' $name)
     }
@@ -778,10 +890,16 @@ function Invoke-ActionRemoveOneDrive {
         return @(Get-DebloaterText 'msg.onedrive.nothing')
     }
 
+    # Each part below says that it is alive as it goes, and how long its next wait may
+    # take: a large OneDrive is hours of honest work, and must not be taken for stuck.
+
     # 1. Download files that exist only online, while OneDrive can still fetch them.
     if ($info.RootExists) {
+        # Listing a folder of many thousand files takes a while by itself.
+        Write-DebloaterAlive -Seconds 600
         $cloud = @(Get-ChildItem -LiteralPath $info.Root -Recurse -Force -File -ErrorAction SilentlyContinue |
             Where-Object { Test-DebloaterCloudOnly $_ })
+        Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'Step')
         if ($cloud.Count -gt 0) {
             $bytes = [int64]0
             foreach ($c in $cloud) { $bytes += $c.Length }
@@ -794,15 +912,24 @@ function Invoke-ActionRemoveOneDrive {
                 [void]$messages.Add((Get-DebloaterText 'msg.onedrive.woulddownload' $cloud.Count, (Format-DebloaterSize $bytes)))
             } else {
                 [void]$messages.Add((Get-DebloaterText 'msg.onedrive.downloading' $cloud.Count, (Format-DebloaterSize $bytes)))
+                $buffer = New-Object byte[] 1048576
+                $filesLeft = $cloud.Count
+                $bytesLeft = $bytes
                 foreach ($c in $cloud) {
+                    # What is still to come, for the window to show as it shrinks.
+                    Write-DebloaterAlive -Note (Get-DebloaterText 'msg.onedrive.downloading' $filesLeft, (Format-DebloaterSize $bytesLeft))
                     try {
                         # Reading a placeholder to the end makes OneDrive download it.
                         $stream = [IO.File]::Open($c.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-                        try { $stream.CopyTo([IO.Stream]::Null) } finally { $stream.Dispose() }
+                        try { while ($stream.Read($buffer, 0, $buffer.Length) -gt 0) { Write-DebloaterAlive } } finally { $stream.Dispose() }
                     } catch {}
+                    $filesLeft--
+                    $bytesLeft -= $c.Length
                 }
+                Write-DebloaterAlive -Seconds 600
                 $left = @(Get-ChildItem -LiteralPath $info.Root -Recurse -Force -File -ErrorAction SilentlyContinue |
                     Where-Object { Test-DebloaterCloudOnly $_ }).Count
+                Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'Step')
                 if ($left -gt 0) { throw (Get-DebloaterText 'msg.onedrive.downloadfailed' $left) }
             }
         }
@@ -822,7 +949,11 @@ function Invoke-ActionRemoveOneDrive {
                 if ($entry.PSIsContainer) { [void](New-Item -ItemType Directory -Force -Path $target); continue }
                 if ($entry.Name -eq 'desktop.ini' -or (Test-Path -LiteralPath $target)) { continue }
                 [void](New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent))
+                # A large file is given time by its size, at a slow disk's five megabytes a second.
+                if ($entry.Length -gt 50MB) { Write-DebloaterAlive -Seconds ((Get-DebloaterPatience 'Step') + [int]($entry.Length / 5MB)) }
+                else { Write-DebloaterAlive }
                 Copy-Item -LiteralPath $entry.FullName -Destination $target
+                if ($entry.Length -gt 50MB) { Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'Step') }
                 $copied++
             }
         }
@@ -835,9 +966,9 @@ function Invoke-ActionRemoveOneDrive {
             [void]$messages.Add((Get-DebloaterText 'msg.onedrive.woulduninstall'))
         } else {
             $exe = Join-Path $env:LOCALAPPDATA 'Microsoft\OneDrive\OneDrive.exe'
-            if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '/shutdown' -Wait }
+            if (Test-Path -LiteralPath $exe) { [void](Wait-DebloaterProgram $exe '/shutdown' 20) }
             $waited = 0
-            while (@(Get-Process | Where-Object { $_.Name -eq 'OneDrive' }).Count -gt 0 -and $waited -lt 30) { Start-Sleep -Seconds 1; $waited++ }
+            while (@(Get-Process | Where-Object { $_.Name -eq 'OneDrive' }).Count -gt 0 -and $waited -lt 30) { Start-Sleep -Seconds 1; $waited++; Write-DebloaterAlive }
 
             $file = $info.UninstallString
             $arguments = '/uninstall'
@@ -848,18 +979,22 @@ function Invoke-ActionRemoveOneDrive {
                 $file = $Matches[1]
                 $arguments = $Matches[2].Trim()
             }
-            Start-Process -FilePath $file -ArgumentList $arguments -Wait
+            # Noted so that reverting this run knows to install OneDrive again, and noted
+            # before the uninstaller starts: reverting when OneDrive is still there after
+            # all only says that it is.
+            Add-DebloaterJournal $Journal ([pscustomobject]@{ Kind = 'onedrive-app'; Item = $Item.Id })
+            [void](Wait-DebloaterProgram $file $arguments 180)
 
             $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OneDriveSetup.exe'
             $waited = 0
-            while ((Test-Path $uninstallKey) -and $waited -lt 90) { Start-Sleep -Seconds 2; $waited += 2 }
+            while ((Test-Path $uninstallKey) -and $waited -lt 90) { Start-Sleep -Seconds 2; $waited += 2; Write-DebloaterAlive }
             if (Test-Path $uninstallKey) { throw (Get-DebloaterText 'msg.onedrive.uninstallfailed') }
 
             foreach ($p in @(Get-AppxPackage -Name 'Microsoft.OneDriveSync')) {
+                Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'App')
                 try { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop } catch {}
             }
-            # Noted so that reverting this run knows to install OneDrive again.
-            [void]$Journal.Add([pscustomobject]@{ Kind = 'onedrive-app'; Item = $Item.Id })
+            Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'Step')
             [void]$messages.Add((Get-DebloaterText 'msg.onedrive.uninstalled'))
         }
     }
@@ -884,7 +1019,7 @@ function Invoke-ActionRemoveOneDrive {
             [void]$messages.Add((Get-DebloaterText 'msg.onedrive.repointed' $r.Name, $r.Default))
         }
         if (-not $DryRun) {
-            [void]$Journal.Add([pscustomobject]@{ Kind = 'onedrive'; Item = $Item.Id; Root = $info.Root; Folders = $previous })
+            Add-DebloaterJournal $Journal ([pscustomobject]@{ Kind = 'onedrive'; Item = $Item.Id; Root = $info.Root; Folders = $previous })
         }
     }
 
@@ -972,7 +1107,13 @@ function New-DebloaterRealSystem {
             $output = & (Join-Path $env:SystemRoot 'System32\sc.exe') config $Name start= $word
             if ($LASTEXITCODE -ne 0) { throw ((@($output) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) -join ' ') }
         }
-        StopService = { param([string]$Name) Stop-Service -Name $Name -Force -ErrorAction Stop }
+        # Asked to stop, then given half a minute. Left to itself, Stop-Service waits for
+        # as long as the service takes, and one that never stops would hold the run up.
+        StopService = {
+            param([string]$Name)
+            Stop-Service -Name $Name -Force -NoWait -ErrorAction Stop
+            (Get-Service -Name $Name -ErrorAction Stop).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+        }
         StartService = { param([string]$Name) Start-Service -Name $Name -ErrorAction Stop }
         # $null when the PC has no such task.
         GetTask = {
@@ -1058,10 +1199,15 @@ function Get-DebloaterInstalledPackages {
 # apply to this PC (an app that is not installed, for example).
 # -Demo pretends every item is 'todo' so the window can be shown off safely.
 function Get-DebloaterState {
-    param($Catalog, [switch]$Demo)
+    # -KnownApps: the installed apps as they were last known, lower-case names as keys.
+    # Listing them means asking a Windows service, and when that one does not answer
+    # the caller hands in what it knew before.
+    param($Catalog, [switch]$Demo, [hashtable]$KnownApps)
     $state = @{}
     $installed = @{}
-    if (-not $Demo) { $installed = Get-DebloaterInstalledPackages }
+    if (-not $Demo) {
+        if ($null -ne $KnownApps) { $installed = $KnownApps } else { $installed = Get-DebloaterInstalledPackages }
+    }
 
     foreach ($item in $Catalog) {
         if ($Demo) { $state[$item.Id] = [pscustomobject]@{ State = 'todo' }; continue }
@@ -1251,14 +1397,33 @@ function Invoke-DebloaterItem {
         foreach ($name in @($Item.Packages)) {
             foreach ($package in @(Get-AppxPackage -Name $name)) {
                 if ($DryRun) { $messages += (Get-DebloaterText 'msg.app.would' $package.Name); continue }
-                Remove-AppxPackage -Package $package.PackageFullName -ErrorAction Stop
-                [void]$Journal.Add([pscustomobject]@{
+                # Noted first, as an attempt. Windows can sit on a removal for a long time,
+                # and a worker that is stopped while waiting for it never learns whether
+                # the app went in the end: Revert has to know that it may have.
+                $note = [pscustomobject]@{
+                    Kind = 'app'; Item = $Item.Id; Title = $Item.Title
+                    Name = $package.Name; Family = $package.PackageFamilyName; Pending = $true
+                }
+                Add-DebloaterJournal $Journal $note
+                Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'App')
+                try {
+                    Remove-AppxPackage -Package $package.PackageFullName -ErrorAction Stop
+                } catch {
+                    $Journal.Remove($note)
+                    Save-DebloaterJournal $Journal
+                    throw
+                }
+                # It is gone: the note becomes a plain one.
+                $Journal[$Journal.IndexOf($note)] = [pscustomobject]@{
                     Kind = 'app'; Item = $Item.Id; Title = $Item.Title
                     Name = $package.Name; Family = $package.PackageFamilyName
-                })
+                }
+                Save-DebloaterJournal $Journal
+                $script:AppTrouble = 0
                 $messages += (Get-DebloaterText 'msg.app.removed' $package.Name)
             }
         }
+        if (@($Item.Packages).Count -gt 0 -and -not $DryRun) { Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'Step') }
     }
 
     foreach ($entry in @($Item.Registry)) {
@@ -1270,7 +1435,7 @@ function Invoke-DebloaterItem {
         if ($current.Exists -and ("$($current.Value)" -eq "$($entry.Value)")) { continue }
         if (-not $current.Exists -and $entry.AbsentOk) { continue }
         if ($DryRun) { $messages += (Get-DebloaterText 'msg.reg.would' $entry.Name, $entry.Value); continue }
-        [void]$Journal.Add([pscustomobject]@{
+        Add-DebloaterJournal $Journal ([pscustomobject]@{
             Kind = 'reg'; Item = $Item.Id; Path = $psPath; Name = $entry.Name
             Existed = $current.Exists; OldValue = $current.Value; OldKind = $current.Kind; NewValue = $entry.Value
         })
@@ -1289,7 +1454,7 @@ function Invoke-DebloaterItem {
             $info = Get-DebloaterSystemInfo 'GetService' $name
             if (-not $info -or $info.Start -in 'Disabled', 'Other') { continue }
             if ($DryRun) { $messages += (Get-DebloaterText 'msg.service.would' $name); continue }
-            [void]$Journal.Add([pscustomobject]@{
+            Add-DebloaterJournal $Journal ([pscustomobject]@{
                 Kind = 'service'; Item = $Item.Id; Name = $name; Start = [string]$info.Start; Running = [bool]$info.Running
             })
             & $script:System.SetServiceStart $name 'Disabled'
@@ -1304,7 +1469,7 @@ function Invoke-DebloaterItem {
             if (-not $info -or -not $info.Enabled) { continue }
             $task = Get-DebloaterTaskName $path
             if ($DryRun) { $messages += (Get-DebloaterText 'msg.task.would' $task); continue }
-            [void]$Journal.Add([pscustomobject]@{ Kind = 'task'; Item = $Item.Id; Path = $path })
+            Add-DebloaterJournal $Journal ([pscustomobject]@{ Kind = 'task'; Item = $Item.Id; Path = $path })
             & $script:System.SetTaskEnabled $path $false
             $messages += (Get-DebloaterText 'msg.task.disabled' $task)
         }
@@ -1315,7 +1480,7 @@ function Invoke-DebloaterItem {
             if ($DryRun) { $messages += (Get-DebloaterText 'msg.firewall.would' $rule.Name); continue }
             # A rule of ours that somebody switched off is replaced by a fresh one.
             if ($current) { & $script:System.RemoveRule $rule.Name }
-            [void]$Journal.Add([pscustomobject]@{ Kind = 'firewall'; Item = $Item.Id; Name = $rule.Name })
+            Add-DebloaterJournal $Journal ([pscustomobject]@{ Kind = 'firewall'; Item = $Item.Id; Name = $rule.Name })
             & $script:System.AddRule $rule.Name $rule.Program $rule.Service
             $messages += (Get-DebloaterText 'msg.firewall.added' $rule.Name)
         }
@@ -1363,11 +1528,13 @@ function Undo-DebloaterEntry {
             # the Store is the way.
             $name = [string]$Entry.Name
             if (@(Get-AppxPackage -Name $name).Count -gt 0) { return (Get-DebloaterText 'msg.undo.app.present' $name) }
+            Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'Register')
             try {
                 Add-AppxPackage -RegisterByFamilyName -MainPackage ([string]$Entry.Family) -ErrorAction Stop
             } catch {
                 throw (Get-DebloaterText 'msg.undo.app.store' $name)
             }
+            Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'Step')
             if (@(Get-AppxPackage -Name $name).Count -eq 0) { throw (Get-DebloaterText 'msg.undo.app.store' $name) }
             return (Get-DebloaterText 'msg.undo.app' $name)
         }
@@ -1382,7 +1549,12 @@ function Undo-DebloaterEntry {
                 if (-not $setup -and (Test-Path -LiteralPath $candidate)) { $setup = $candidate }
             }
             if (-not $setup) { throw (Get-DebloaterText 'msg.undo.onedrive.missing') }
-            Start-Process -FilePath $setup -ArgumentList '/silent' -Wait
+            # The installer is waited for, not OneDrive itself, which it leaves running.
+            # It may hand the work on and end early, so OneDrive is given time to appear.
+            [void](Wait-DebloaterProgram $setup '/silent' 300)
+            $waited = 0
+            while (-not (Get-DebloaterOneDriveInfo).Installed -and $waited -lt 120) { Start-Sleep -Seconds 2; $waited += 2; Write-DebloaterAlive }
+            if (-not (Get-DebloaterOneDriveInfo).Installed) { throw (Get-DebloaterText 'msg.timeout') }
             return (Get-DebloaterText 'msg.undo.onedrive')
         }
         'service' {
@@ -1429,11 +1601,20 @@ function Get-DebloaterEntryGroup {
 
 # ================================================================ Runs (history)
 
-function Get-DebloaterJournal {
+# Every note of a run, as it was written.
+function Read-DebloaterJournal {
     param([string]$RunDir, [string]$Scope)
     $file = Join-Path $RunDir ('journal-' + $Scope.ToLowerInvariant() + '.json')
     if (-not (Test-Path -LiteralPath $file)) { return @() }
     return @(Read-DebloaterJson $file | Where-Object { $null -ne $_ })
+}
+
+# What a run changed. An app whose removal was cut short (see Invoke-DebloaterItem)
+# counts as removed when it is gone now, and as never touched when it is still there.
+function Get-DebloaterJournal {
+    param([string]$RunDir, [string]$Scope)
+    return @(Read-DebloaterJournal $RunDir $Scope | Where-Object {
+        -not [bool](Get-OptionalProperty $_ 'Pending') -or @(Get-AppxPackage -Name ([string]$_.Name)).Count -eq 0 })
 }
 
 function Get-DebloaterRuns {
@@ -1684,28 +1865,68 @@ function Start-DebloaterUpdate {
 }
 
 # ================================================================ Worker
+#
+# The work is done in two layers, because a step can hang: Windows may sit on the
+# removal of an app it is busy updating, a service may not stop, an uninstaller may
+# wait for something nobody sees. The process the window starts only supervises. It
+# starts a second one that goes through the steps and writes down what it is doing, and
+# it watches that: a step that has given no sign of life for longer than it was allowed
+# is cut off and reported as failed, and a fresh process carries on with the step after
+# it. So a run always ends, and a step that hangs costs that step and nothing else.
+#
+# Both write lines of JSON to one file, which the window reads:
+#   start, ok, failed   a step, from the process that does the steps
+#   alive, note         "still at it", and how long the next wait may take; a note
+#                       also carries a line for the window to show
+#   end                 the steps are all done
+#   beat                from the supervisor, every few seconds, so that the window
+#                       knows somebody is still there
+#   fatal, done         the worker could not do its job; the worker is finished
 
 function Write-DebloaterProgress {
-    param([string]$Path, [string]$Id, [string]$Status, [string]$Message)
-    $line = ConvertTo-Json -InputObject ([pscustomobject]@{ id = $Id; status = $Status; message = $Message }) -Compress
+    param([string]$Path, [string]$Id, [string]$Status, [string]$Message, [hashtable]$More)
+    $fields = [ordered]@{ id = $Id; status = $Status; message = $Message; time = (Get-Date).ToString('HH:mm:ss') }
+    if ($More) { foreach ($key in $More.Keys) { $fields[$key] = $More[$key] } }
+    $line = ConvertTo-Json -InputObject ([pscustomobject]$fields) -Compress
     for ($try = 0; $try -lt 5; $try++) {
         try { [IO.File]::AppendAllText($Path, $line + "`n", $script:Utf8); return } catch { Start-Sleep -Milliseconds 80 }
     }
 }
 
-# Runs in a separate, hidden PowerShell process started by the window: once without
-# elevation for per-user changes and once elevated for machine-wide settings. It reads
-# plan.json, does the work for its scope and reports each step as a line of JSON.
-function Invoke-DebloaterWorker {
-    param([string]$PlanPath, [string]$Scope, [switch]$Undo)
+function Get-DebloaterProgressPath {
+    param([string]$PlanPath, [string]$Scope, [bool]$Undo)
+    $suffix = ''
+    if ($Undo) { $suffix = '-undo' }
+    return (Join-Path (Split-Path -Parent $PlanPath) ('progress-' + $Scope.ToLowerInvariant() + $suffix + '.jsonl'))
+}
+
+# For the tests. DEBLOATER_TEST_STALL names steps that never come back ("app.outlook"),
+# or at which the process doing them dies ("app.outlook:die"), separated by commas.
+function Invoke-DebloaterTestStall {
+    param([string]$Id)
+    if (-not $env:DEBLOATER_TEST_STALL) { return }
+    foreach ($entry in @($env:DEBLOATER_TEST_STALL -split ',')) {
+        $parts = @($entry.Trim() -split ':', 2)
+        if ($parts[0] -ne $Id) { continue }
+        if ($parts.Count -gt 1 -and $parts[1] -eq 'die') { [Environment]::Exit(7) }
+        Start-Sleep -Seconds 86400
+    }
+}
+
+# The process that does the steps. $From is the step to begin with: the first, or the
+# one after a step that was cut off. $Trouble is how many app removals in a row were
+# cut off before it. $Supervisor is the process watching it: without that one there is
+# nobody to stop a step that hangs, so it does not go on alone.
+function Invoke-DebloaterWorkerSteps {
+    param([string]$PlanPath, [string]$Scope, [switch]$Undo, [int]$From = 0, [int]$Trouble = 0, [int]$Supervisor = 0)
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
 
     $runDir = Split-Path -Parent $PlanPath
-    $suffix = ''
-    if ($Undo) { $suffix = '-undo' }
-    $progress = Join-Path $runDir ('progress-' + $Scope.ToLowerInvariant() + $suffix + '.jsonl')
-    $journalPath = Join-Path $runDir ('journal-' + $Scope.ToLowerInvariant() + '.json')
+    $progress = Get-DebloaterProgressPath $PlanPath $Scope ([bool]$Undo)
+    $script:ProgressPath = $progress
+    $script:ProgressId = ''
+    $script:AppTrouble = $Trouble
 
     try {
         $plan = Read-DebloaterJson $PlanPath
@@ -1713,35 +1934,190 @@ function Invoke-DebloaterWorker {
         $dryRun = [bool]$plan.dryRun
 
         if ($Undo) {
-            $entries = @(Get-DebloaterJournal $runDir $Scope)
-            for ($i = $entries.Count - 1; $i -ge 0; $i--) {
-                $entry = $entries[$i]
-                if (-not (Test-DebloaterEntryUndoable $entry)) { continue }
-                Write-DebloaterProgress $progress ([string]$entry.Item) 'start' ''
+            # Every note, the newest first. The list has to be the same each time a
+            # process carries on, so what no longer applies is passed over, not left out.
+            $entries = @(Read-DebloaterJournal $runDir $Scope)
+            $units = @()
+            for ($i = $entries.Count - 1; $i -ge 0; $i--) { if (Test-DebloaterEntryUndoable $entries[$i]) { $units += $entries[$i] } }
+            for ($n = $From; $n -lt $units.Count; $n++) {
+                if ($Supervisor -and -not (Get-Process -Id $Supervisor -ErrorAction SilentlyContinue)) { return }
+                $entry = $units[$n]
+                # An app whose removal was cut short and that is still there was never removed.
+                if ([bool](Get-OptionalProperty $entry 'Pending') -and @(Get-AppxPackage -Name ([string]$entry.Name)).Count -gt 0) { continue }
+                $id = [string]$entry.Item
+                $script:ProgressId = $id
+                Write-DebloaterProgress $progress $id 'start' '' @{ n = $n }
                 try {
+                    Invoke-DebloaterTestStall $id
                     $message = Undo-DebloaterEntry $entry
-                    Write-DebloaterProgress $progress ([string]$entry.Item) 'ok' ([string]$message)
+                    Write-DebloaterProgress $progress $id 'ok' ([string]$message)
                 } catch {
-                    Write-DebloaterProgress $progress ([string]$entry.Item) 'failed' $_.Exception.Message
+                    Write-DebloaterProgress $progress $id 'failed' $_.Exception.Message
                 }
             }
         } else {
             $byId = @{}
             foreach ($item in Get-DebloaterCatalog) { $byId[$item.Id] = $item }
+            # A dry run notes nothing. Otherwise the notes of a process that was stopped
+            # before this one are kept and added to.
             $journal = New-Object System.Collections.ArrayList
-            foreach ($id in @($plan.steps)) {
-                $item = $byId[[string]$id]
-                if (-not $item) { Write-DebloaterProgress $progress ([string]$id) 'failed' (Get-DebloaterText 'msg.unknown'); continue }
-                if (-not (Test-DebloaterItemHasScope $item $Scope)) { continue }
-                Write-DebloaterProgress $progress $item.Id 'start' ''
+            if (-not $dryRun) { $journal = Open-DebloaterJournal (Join-Path $runDir ('journal-' + $Scope.ToLowerInvariant() + '.json')) }
+            $units = @($plan.steps | ForEach-Object { [string]$_ } | Where-Object { -not $byId[$_] -or (Test-DebloaterItemHasScope $byId[$_] $Scope) })
+            for ($n = $From; $n -lt $units.Count; $n++) {
+                if ($Supervisor -and -not (Get-Process -Id $Supervisor -ErrorAction SilentlyContinue)) { return }
+                $id = $units[$n]
+                $item = $byId[$id]
+                $script:ProgressId = $id
+                if (-not $item) { Write-DebloaterProgress $progress $id 'failed' (Get-DebloaterText 'msg.unknown') @{ n = $n }; continue }
+                Write-DebloaterProgress $progress $id 'start' '' @{ n = $n }
                 try {
+                    if ($Scope -eq 'User' -and @($item.Packages).Count -gt 0) {
+                        if (Test-DebloaterAppsBusy) { throw (Get-DebloaterText 'msg.apps.busy') }
+                        # Windows can hold up looking an app up as well as removing it.
+                        Write-DebloaterAlive -Seconds (Get-DebloaterPatience 'App')
+                    }
+                    Invoke-DebloaterTestStall $id
                     $messages = @(Invoke-DebloaterItem $item $Scope ([string]$plan.userSid) $dryRun $journal)
-                    Write-DebloaterProgress $progress $item.Id 'ok' ($messages -join '; ')
+                    Write-DebloaterProgress $progress $id 'ok' ($messages -join '; ')
                 } catch {
-                    Write-DebloaterProgress $progress $item.Id 'failed' $_.Exception.Message
+                    Write-DebloaterProgress $progress $id 'failed' $_.Exception.Message
                 }
-                if ($journal.Count -gt 0) { Write-DebloaterJson $journal.ToArray() $journalPath }
             }
+        }
+    } catch {
+        Write-DebloaterProgress $progress '' 'fatal' $_.Exception.Message
+    }
+    Write-DebloaterProgress $progress '' 'end' ''
+}
+
+function Start-DebloaterStepsProcess {
+    param([string]$PlanPath, [string]$Scope, [bool]$Undo, [int]$From, [int]$Trouble)
+    $shell = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path -LiteralPath $shell)) { $shell = 'powershell.exe' }
+    # -NonInteractive: a question nobody can see must fail, not wait for an answer.
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $script:Root 'Debloater.ps1') +
+        '" -Worker -Child -PlanPath "' + $PlanPath + '" -Scope ' + $Scope + ' -From ' + $From + ' -Trouble ' + $Trouble + ' -Supervisor ' + $PID
+    if ($Undo) { $arguments += ' -Undo' }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $shell
+    $info.Arguments = $arguments
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    return [Diagnostics.Process]::Start($info)
+}
+
+# Takes in what the process doing the steps has written since the last look.
+function Update-DebloaterWorkerWatch {
+    param([hashtable]$Watch)
+    $lines = @(Read-DebloaterLines $Watch.Path)
+    $Watch.Heard = $false
+    while ($Watch.Seen -lt $lines.Count) {
+        $line = $lines[$Watch.Seen]
+        $Watch.Seen++
+        if (-not $line.Trim()) { continue }
+        $step = $null
+        try { $step = $line | ConvertFrom-Json } catch { continue }
+        $status = [string]$step.status
+        # The supervisor's own.
+        if ($status -eq 'beat') { continue }
+        $Watch.Heard = $true
+        $number = Get-OptionalProperty $step 'n'
+        if ($null -ne $number) { $Watch.Number = [int]$number }
+        $limit = Get-OptionalProperty $step 'limit'
+        if ($status -eq 'start') {
+            $Watch.Current = [string]$step.id
+            $Watch.Began = $true
+            $Watch.Limit = Get-DebloaterPatience 'Step'
+        } elseif ($status -eq 'ok' -or $status -eq 'failed') {
+            if ($status -eq 'ok' -and $Watch.Apps[[string]$step.id]) { $Watch.Trouble = 0 }
+            $Watch.Current = ''
+            $Watch.Limit = Get-DebloaterPatience 'Step'
+        } elseif ($status -eq 'end') {
+            $Watch.Ended = $true
+        } elseif ($null -ne $limit -and [int]$limit -gt 0) {
+            $Watch.Limit = [int]$limit
+        }
+    }
+}
+
+# Runs in a separate, hidden PowerShell process started by the window: once elevated
+# for machine-wide settings and once without elevation for per-user changes. It reads
+# plan.json and sees the work for its scope through, as the supervisor described above.
+# With -Child it is the process that does the steps.
+function Invoke-DebloaterWorker {
+    param([string]$PlanPath, [string]$Scope, [switch]$Undo, [switch]$Child, [int]$From = 0, [int]$Trouble = 0, [int]$Supervisor = 0)
+    if ($Child) {
+        Invoke-DebloaterWorkerSteps -PlanPath $PlanPath -Scope $Scope -Undo:$Undo -From $From -Trouble $Trouble -Supervisor $Supervisor
+        return
+    }
+    $ErrorActionPreference = 'Stop'
+    $progress = Get-DebloaterProgressPath $PlanPath $Scope ([bool]$Undo)
+    # Lines that are there already are from an earlier go at the same thing.
+    $seen = @(Read-DebloaterLines $progress).Count
+    # The window hears from this process at once.
+    Write-DebloaterProgress $progress '' 'beat' ''
+
+    try {
+        $plan = Read-DebloaterJson $PlanPath
+        Initialize-DebloaterLanguage ([string]$plan.lang)
+        $apps = @{}
+        if (-not $Undo) { foreach ($item in Get-DebloaterCatalog) { if (@($item.Packages).Count -gt 0) { $apps[$item.Id] = $true } } }
+        # The tests cannot wait two minutes for a step they have told to hang. For those
+        # steps, and no others, DEBLOATER_TEST_PATIENCE is the patience in seconds.
+        $cap = 0
+        [void][int]::TryParse([string]$env:DEBLOATER_TEST_PATIENCE, [ref]$cap)
+        $told = @{}
+        foreach ($entry in @(([string]$env:DEBLOATER_TEST_STALL) -split ',')) { if ($entry.Trim()) { $told[@($entry.Trim() -split ':', 2)[0]] = $true } }
+
+        $watch = @{ Path = $progress; Seen = $seen; Apps = $apps; Current = ''; Number = -1; Limit = 0; Ended = $false; Began = $false; Trouble = 0; Heard = $false }
+        $from = 0
+        $stillborn = 0
+        while (-not $watch.Ended) {
+            $doer = Start-DebloaterStepsProcess $PlanPath $Scope ([bool]$Undo) $from $watch.Trouble
+            $watch.Current = ''
+            $watch.Began = $false
+            $watch.Limit = Get-DebloaterPatience 'Launch'
+            $timedOut = $false
+            # Silence is counted in small pieces, so that a PC that slept through a
+            # step does not wake up to find it "stuck" for the hours it was asleep.
+            $quiet = [double]0
+            $sinceBeat = [double]0
+            $tick = [Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                Update-DebloaterWorkerWatch $watch
+                $passed = [Math]::Min([double]2, $tick.Elapsed.TotalSeconds)
+                $tick.Restart()
+                if ($watch.Heard) { $quiet = 0; $sinceBeat = 0 } else { $quiet += $passed; $sinceBeat += $passed }
+                if ($watch.Ended -or $doer.HasExited) { break }
+                $limit = [double]$watch.Limit
+                if ($cap -gt 0 -and $watch.Current -and $told[$watch.Current] -and $limit -gt $cap) { $limit = $cap }
+                if ($quiet -gt $limit) { $timedOut = $true; break }
+                if ($sinceBeat -ge 5) { Write-DebloaterProgress $progress '' 'beat' ''; $sinceBeat = 0 }
+                Start-Sleep -Milliseconds 200
+            }
+            if ($watch.Ended -and -not $doer.HasExited) { [void]$doer.WaitForExit(5000) }
+            if (-not $doer.HasExited) {
+                try { $doer.Kill() } catch {}
+                [void]$doer.WaitForExit(10000)
+            }
+            # Whatever it still got written before it went.
+            Update-DebloaterWorkerWatch $watch
+            if ($watch.Ended) { break }
+
+            if ($watch.Current) {
+                $why = Get-DebloaterText 'progress.worker.failed'
+                if ($timedOut) {
+                    $why = Get-DebloaterText 'msg.timeout'
+                    if ($apps[$watch.Current]) { $watch.Trouble++ }
+                }
+                Write-DebloaterProgress $progress $watch.Current 'failed' $why
+                $watch.Seen = @(Read-DebloaterLines $progress).Count
+            }
+            # A process that goes before it has begun a single step will not do better
+            # the third time.
+            if ($watch.Began) { $stillborn = 0 } else { $stillborn++ }
+            if ($stillborn -ge 2) { throw (Get-DebloaterText 'progress.worker.failed') }
+            $from = $watch.Number + 1
         }
     } catch {
         Write-DebloaterProgress $progress '' 'fatal' $_.Exception.Message
